@@ -58,7 +58,7 @@ class CommandTest(unittest.TestCase):
                                   add_dirs=["task space", "task;literal"])
         self.assertEqual(command, ["codex", "exec", "--cd", "root with spaces", "--sandbox",
                                    "workspace-write", "--output-last-message", "out file",
-                                   "--add-dir", "task space", "--add-dir", "task;literal", "-"])
+                                   "--model", "gpt-6-astra", "--add-dir", "task space", "--add-dir", "task;literal", "-"])
 
     def test_claude_and_gemini_models_are_not_sent_to_codex(self):
         for model in ("sonnet", "opus", "haiku", "claude-example", "gemini:example"):

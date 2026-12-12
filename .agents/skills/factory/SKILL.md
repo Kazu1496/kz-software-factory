@@ -1,6 +1,9 @@
 ---
 name: factory
-description: Generic factory workflow for Codex.
+description: Start the Opus orchestrator with GPT-6 Astra workers.
 ---
 
-Read the [runtime](../../../factory/runtimes/codex.md) and follow the [shared workflow](../../../.claude/skills/factory/SKILL.md).
+The orchestrator must run in Claude Opus 5.5. Do not act as the orchestrator in Codex.
+Tell the user to launch `python -m factory.orchestrate <job>` in an interactive terminal,
+or use an available interactive-terminal facility. Never silently substitute Codex for Opus.
+Read [routing](../../../factory/runtimes/orchestrator.md).

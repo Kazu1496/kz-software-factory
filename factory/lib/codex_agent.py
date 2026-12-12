@@ -1,6 +1,7 @@
 """Adapt shared role instructions to Codex without importing the Unix job engine."""
 
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -36,6 +37,8 @@ def prompt(workspace, role, brief):
 
 
 def command(executable, workspace, output, model=None, add_dirs=()):
+    if model is None:
+        model = json.loads((WORKSPACE / 'factory/models.json').read_text(encoding='utf-8'))['worker']['model']
     args = [executable, "exec", "--cd", str(workspace), "--sandbox", "workspace-write",
             "--output-last-message", str(output)]
     if model:
@@ -51,11 +54,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Create a Codex worker prompt or run an independent Codex worker")
     parser.add_argument("mode", choices=("prompt", "run"))
     parser.add_argument("role", help="role filename from .claude/agents, without .md")
-    parser.add_argument("--model", help="Codex model ID; default: existing Codex configuration")
+    parser.add_argument("--model", help="Explicit override; default: worker model from factory/models.json")
+    parser.add_argument("--brief", type=Path, help="UTF-8 brief file; otherwise read stdin")
     parser.add_argument("--add-dir", action="append", default=[], help="explicit writable worktree directory (repeatable)")
     args = parser.parse_args(argv)
     try:
-        brief = sys.stdin.read()
+        brief = args.brief.read_text(encoding='utf-8') if args.brief else sys.stdin.read()
         content = prompt(WORKSPACE, args.role, brief)
         if args.mode == "prompt":
             if args.model or args.add_dir:
