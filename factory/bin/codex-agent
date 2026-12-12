@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Read a job brief from stdin; prepare or run a separate Codex worker."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from codex_agent import main
+
+if __name__ == "__main__":
+    # Piped Python streams default to the Windows code page, even for UTF-8 briefs.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
+    sys.exit(main())
