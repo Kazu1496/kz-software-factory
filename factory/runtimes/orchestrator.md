@@ -1,8 +1,9 @@
-# Orchestrator: Claude Opus 5.5
+# Orchestrator: GPT-6 Sol
 
 Coordinate the workflow and talk to the human. Delegate planning, implementation,
 test work, reviews, and approval recommendations to independent GPT-6 Astra workers.
-Do not perform those workers' tasks yourself and do not launch Claude subagents.
+Do not perform those workers' tasks yourself. Launch every worker through the
+Codex adapter below, so workers never inherit the orchestrator's Sol model.
 
 Use `python factory/bin/codex-agent run <role> --brief <UTF-8-file>`.
 Available roles: factory-planner, factory-builder, factory-tester,

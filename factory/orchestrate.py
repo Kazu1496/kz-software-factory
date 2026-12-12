@@ -1,4 +1,4 @@
-"""Launch the Opus orchestrator interactively; workers use the Codex adapter."""
+"""Launch the GPT-6 Sol orchestrator; independent workers use GPT-6 Astra."""
 import argparse
 import json
 from pathlib import Path
@@ -11,10 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def command(executable, job):
     config = json.loads((ROOT / 'factory/models.json').read_text(encoding='utf-8'))
+    instructions = (ROOT / 'factory/runtimes/orchestrator.md').read_text(encoding='utf-8')
+    prompt = instructions + f'\n\nCoordinate job {job}. Read README.md and inspect it using python -m factory.job status {job}.'
     return [executable, '--model', config['orchestrator']['model'],
-            '--append-system-prompt-file', str(ROOT / 'factory/runtimes/orchestrator.md'),
-            '--disallowedTools', 'Agent,Task',
-            '--', f'Coordinate job {job}. Read README.md and inspect it using python -m factory.job status {job}.']
+            '--cd', str(ROOT), '--sandbox', 'workspace-write', '--', prompt]
 
 
 def main(argv=None):
@@ -27,11 +27,11 @@ def main(argv=None):
         store = Store(ROOT / '.factory')
         store.load(store.directory(args.job))
         if args.dry_run:
-            print(json.dumps(command('claude', args.job), ensure_ascii=False, indent=2))
+            print(json.dumps(command('codex', args.job), ensure_ascii=False, indent=2))
             return 0
-        executable = shutil.which('claude')
+        executable = shutil.which('codex')
         if not executable:
-            raise WorkflowError('Claude Code CLI is required. Install it and sign in before running the orchestrator.')
+            raise WorkflowError('Codex CLI is required. Install it and sign in before running the orchestrator.')
         result = subprocess.run(command(executable, args.job), cwd=ROOT)
         return result.returncode if result.returncode >= 0 else 1
     except (WorkflowError, OSError, ValueError) as exc:

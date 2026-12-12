@@ -1,9 +1,10 @@
 ---
 name: factory
-description: Start the Opus orchestrator with GPT-6 Astra workers.
+description: Start the GPT-6 Sol orchestrator with GPT-6 Astra workers.
 ---
 
-The orchestrator must run in Claude Opus 5.5. Do not act as the orchestrator in Codex.
+The orchestrator must run in Codex with GPT-6 Sol (`gpt-6-sol`).
 Tell the user to launch `python -m factory.orchestrate <job>` in an interactive terminal,
-or use an available interactive-terminal facility. Never silently substitute Codex for Opus.
+or use an available interactive-terminal facility. Do not silently use the current
+chat's model instead. All workers use independent GPT-6 Astra processes.
 Read [routing](../../../factory/runtimes/orchestrator.md).

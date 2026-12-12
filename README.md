@@ -4,7 +4,7 @@ Claude Code と Codex で共通の開発手順を使うための最小構成で�
 
 ## 準備
 
-両方の CLI（Claude Code と Codex）をインストールし、ログインしてください。このリポジトリを開くと、それぞれ `.claude/skills` と `.agents/skills` から手順を読みます。
+Codex CLI をインストールし、ログインしてください。Claude Code からも入口の skill を使えますが、オーケストレーターとワーカーの実行には Codex CLI を使います。手順は `.claude/skills` と `.agents/skills` にあります。
 
 対象アプリは別の Git リポジトリに置きます。合意した計画を Markdown で作り、目的・変更範囲・受け入れ条件・検証コマンドを明記してください。作業記録は `.factory/` に保存し、配布リポジトリには登録しません。
 
@@ -49,7 +49,7 @@ python -m unittest discover -s factory/tests
 
 | 役割 | 実行環境 | 固定するモデル |
 |---|---|---|
-| オーケストレーター | Claude Code | `claude-opus-5-5` |
+| オーケストレーター | Codex CLI | `gpt-6-sol` |
 | 設計・実装・テスト・レビュー・承認補助 | Codex CLI | `gpt-6-astra` |
 
 job を作った後、対話ターミナルで起動します。
@@ -58,7 +58,7 @@ job を作った後、対話ターミナルで起動します。
 python -m factory.orchestrate sample
 ```
 
-`--dry-run` を付けると起動コマンドだけを表示します。Claude Code では Opus のオーケストレーターが Codex CLI を呼び、各ワーカーを独立した GPT-6 Astra セッションで実行します。Claude ネイティブのサブエージェントは使いません。Codex から `$factory` を呼んだ場合も、オーケストレーターはこの Claude 起動コマンドへ引き継ぎます。
+`--dry-run` を付けると起動コマンドだけを表示します。GPT-6 Sol のオーケストレーターが、各ワーカーを独立した GPT-6 Astra セッションで実行します。モデルは起動時の `--model` で明示します。Claude の `/factory` と Codex の `$factory` は、この起動コマンドへ引き継ぎます。`.codex/config.toml` の既定値はワーカー用の Astra ですが、オーケストレーターの起動時には Sol が優先されます。
 
 ワーカーだけを手動で起動する例:
 
@@ -68,6 +68,6 @@ python factory/bin/codex-agent run factory-builder --brief .factory/sample/build
 
 brief は UTF-8 ファイルです。対象リポ、計画、担当範囲、出力先を書いてください。既定のモデルは `factory/models.json` で管理し、ワーカーは CLI の `--model` に明示します。手動の `--model` は明示的に設定を変える場合だけ使います。人による最終承認は維持します。
 
-Claude Code v2.1.280 以上と、対象モデルを利用できるアカウントが必要です。CLI がない場合やモデルが利用できない場合、別モデルへ置き換えずエラーを報告します。この環境では Claude CLI が未導入のため、実モデルを使う接続テストは未実施です。
+対象モデルを利用できる Codex アカウントが必要です。CLI がない場合やモデルが利用できない場合、別モデルへ置き換えずエラーを報告します。実モデルを使う接続テストは未実施です。
 
-モデル名と指定方法: [Claude のモデル設定](https://code.claude.com/docs/en/model-config)、[Codex のモデル](https://learn.chatgpt.com/docs/models)。
+モデルの指定方法: [Codex のモデル](https://learn.chatgpt.com/docs/models)。

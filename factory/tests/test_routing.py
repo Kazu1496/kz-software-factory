@@ -10,11 +10,14 @@ from factory.lib import codex_agent
 
 
 class RoutingTest(unittest.TestCase):
-    def test_orchestrator_uses_opus_and_disables_claude_subagents(self):
-        args = orchestrate.command('claude', 'sample')
-        self.assertEqual(args[args.index('--model') + 1], 'claude-opus-5-5')
-        self.assertEqual(args[args.index('--disallowedTools') + 1], 'Agent,Task')
-        self.assertNotIn('--fallback-model', args)
+    def test_orchestrator_uses_sol_and_codex_arguments(self):
+        args = orchestrate.command('codex', 'sample')
+        self.assertEqual(args[args.index('--model') + 1], 'gpt-6-sol')
+        self.assertEqual(args[args.index('--sandbox') + 1], 'workspace-write')
+        self.assertEqual(args[args.index('--cd') + 1], str(orchestrate.ROOT))
+        self.assertIn('GPT-6 Astra', args[-1])
+        self.assertIn('Coordinate job sample.', args[-1])
+        self.assertNotIn('--append-system-prompt-file', args)
 
     def test_every_worker_defaults_to_astra(self):
         roles = (codex_agent.WORKSPACE / '.claude/agents').glob('*.md')
@@ -24,7 +27,7 @@ class RoutingTest(unittest.TestCase):
             cmd = codex_agent.command('codex', codex_agent.WORKSPACE, 'output.txt')
             self.assertEqual(cmd[cmd.index('--model') + 1], 'gpt-6-astra')
 
-    def test_missing_claude_does_not_fallback(self):
+    def test_missing_codex_does_not_fallback(self):
         with patch('factory.job.Store.load', return_value={}), patch.object(orchestrate.shutil, 'which', return_value=None), \
              patch.object(orchestrate.subprocess, 'run') as run, contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(orchestrate.main(['sample']), 2)
@@ -35,7 +38,7 @@ class RoutingTest(unittest.TestCase):
         with patch('factory.job.Store.load', return_value={}), patch.object(orchestrate.subprocess, 'run') as run, \
              contextlib.redirect_stdout(output):
             self.assertEqual(orchestrate.main(['sample', '--dry-run']), 0)
-            self.assertIn('claude-opus-5-5', json.loads(output.getvalue()))
+            self.assertIn('gpt-6-sol', json.loads(output.getvalue()))
             run.assert_not_called()
 
     def test_utf8_brief_file(self):
