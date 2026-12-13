@@ -1,0 +1,424 @@
+{
+  "name": "sample-product",
+  "ticket": {
+    "pattern": "(?:TASK|BUG)-\\d+",
+    "defer_patterns": [
+      "TASK-\\d+",
+      "BUG-\\d+",
+      "REQ-\\d+"
+    ],
+    "design_docs": "notes/sample-product/design-docs",
+    "url": "https://tickets.example.com/browse/{ticket}"
+  },
+  "branch": {
+    "pattern": "(release|feature)/{ticket}",
+    "hint": "release/TASK-<サブタスクの番号> か feature/TASK-<サブタスクの番号>（後ろに -<slug> を付けない。リポの GitHub Actions が / より後ろをチケットのキーとして PR のタイトルとチケットのリンクを書き換える）",
+    "bases": [
+      "origin/master",
+      "origin/develop",
+      "origin/main"
+    ]
+  },
+  "pr": {
+    "title_pattern": "{ticket} [^>]+>[^>]+>.+",
+    "title_hint": "`TASK-<番号> <案件名>><ドメイン名>><要件を一行>`",
+    "ticket_link": true
+  },
+  "task_tickets": [
+    {
+      "column": "案件",
+      "default": "pr",
+      "pr_section": "チケット",
+      "dashboard": true,
+      "hint": "タスクの PR が属する案件。PR が案件に 1 本（ブランチが案件の番号）なら空でよい"
+    },
+    {
+      "column": "テストチケット",
+      "required": true,
+      "pr_section": "動作確認",
+      "hint": "案件に紐づくテストチケット（案件を起票すると自動でできる）"
+    }
+  ],
+  "pbt_surfaces": [
+    "money"
+  ],
+  "steps": {
+    "before-done": [
+      {
+        "skill": "sample-test-ticket",
+        "label": "テストチケット",
+        "done_check": ".claude/skills/sample-test-ticket/check_factor_coverage.py"
+      },
+      {
+        "skill": "sample-feature-env",
+        "label": "feature 環境"
+      }
+    ]
+  },
+  "ticket_status": {
+    "guide": "design/ticket-status.md",
+    "roles": {
+      "pr": "サブタスク",
+      "案件": "案件",
+      "設計チケット": "設計"
+    },
+    "workflows": {
+      "サブタスク": [
+        {
+          "status": "To Do",
+          "next": "着手開始"
+        },
+        {
+          "status": "IMPLEMENTATION",
+          "next": "レビュー依頼中"
+        },
+        {
+          "status": "Waiting Review",
+          "next": "レビュー中"
+        },
+        {
+          "status": "レビュー中",
+          "next": "レビュー完了（指摘事項なし）"
+        },
+        {
+          "status": "WAITING MERGE",
+          "next": "マージ完了"
+        },
+        {
+          "status": "完了"
+        }
+      ],
+      "案件": [
+        {
+          "status": "To Do",
+          "next": "設計開始"
+        },
+        {
+          "status": "デザイン",
+          "auto": "案件を IMPLEMENTATION まで進める"
+        },
+        {
+          "status": "IMPLEMENTATION",
+          "next": "レビュー依頼中"
+        },
+        {
+          "status": "Waiting Review"
+        }
+      ],
+      "設計": [
+        {
+          "status": "To Do",
+          "next": "設計着手"
+        },
+        {
+          "status": "デザイン",
+          "next": "デザインレビュー"
+        },
+        {
+          "status": "Design Review",
+          "next": "レビュー完了"
+        },
+        {
+          "status": "完了"
+        }
+      ]
+    },
+    "order": [
+      "設計",
+      "案件",
+      "サブタスク"
+    ],
+    "direct_prs_only": [
+      "案件"
+    ],
+    "targets": {
+      "created": {
+        "サブタスク": "IMPLEMENTATION",
+        "案件": "IMPLEMENTATION",
+        "設計": "Design Review"
+      },
+      "pr-opened": {
+        "設計": "完了"
+      },
+      "human-ok": {
+        "サブタスク": "Waiting Review",
+        "案件": "Waiting Review"
+      },
+      "reviewed": {
+        "サブタスク": "WAITING MERGE"
+      },
+      "merged": {
+        "サブタスク": "完了"
+      }
+    },
+    "by_step": {
+      "テストチケット": "before-done"
+    }
+  },
+  "requirement": {
+    "pattern": "REQ-\\d+",
+    "guide": "design/asset-capitalization.md",
+    "fields": {
+      "business": "customfield_10001",
+      "size": "customfield_10002"
+    },
+    "asset": {
+      "business": "Sample Product",
+      "sizes": [
+        "Medium",
+        "Large",
+        "ExtraLarge"
+      ],
+      "notify": "https://chat.example.com/archives/SAMPLE"
+    }
+  },
+  "design_records": [
+    {
+      "item": "設計チケット",
+      "kinds": [
+        "feature",
+        "refactor"
+      ],
+      "where": "REQ に TASK をつないだときに自動化が作る設計チケット（REQ に 1 枚。REQ の relates to から引く）の説明",
+      "rule": "rules/design-ticket-content.md",
+      "headings": [
+        "背景",
+        "方針",
+        "論点と判断"
+      ],
+      "link_pattern": "DesignDoc[^\\n]*https://tickets\\.example\\.com/wiki/\\S*/pages/\\d+",
+      "forbidden": [
+        "詳細設計（DD）の作成・レビューを管理するチケット"
+      ]
+    },
+    {
+      "item": "[DEV] バグ原因",
+      "kinds": [
+        "bugfix"
+      ],
+      "where": "バグのチケットの `[DEV] バグ原因` の欄",
+      "rule": "rules/bug-cause-field.md"
+    }
+  ],
+  "test_db_prefix": "sample_",
+  "knowledge": [
+    "notes/sample-product/glossary.md",
+    "notes/sample-product/domain/",
+    "notes/sample-product/architecture/"
+  ],
+  "repos": {
+    "aws-terraform": {
+      "path": "repos/aws-terraform",
+      "remote": "example/aws-terraform",
+      "role": "infra",
+      "test_globs": [],
+      "protected_paths": [
+        ".github/*",
+        "modules/*",
+        "*/.terraform.lock.hcl"
+      ],
+      "playbook": "playbooks/aws-terraform.md",
+      "repo_rules": [
+        "CLAUDE.md",
+        "AGENTS.md",
+        "docs/pull_request_template.md"
+      ],
+      "pr": {
+        "title_pattern": "{ticket} .+",
+        "title_hint": "`TASK-<番号> <変更を一行>`（このリポの慣習。backend の `<案件名>><ドメイン名>><要件>` の形は使わない）",
+        "template_keep": [
+          "<!-- I want to review in Japanese. -->"
+        ]
+      }
+    },
+    "sample-product-sam": {
+      "path": "repos/sample-product-sam",
+      "remote": "example/sample-product-sam",
+      "role": "infra",
+      "test_globs": [
+        "src/*/tests/*"
+      ],
+      "protected_paths": [
+        ".github/*"
+      ],
+      "playbook": "playbooks/sample-product-sam.md",
+      "repo_rules": [
+        "CLAUDE.md",
+        ".github/pull_request_template.md"
+      ],
+      "pr": {
+        "title_pattern": "{ticket} .+",
+        "title_hint": "`TASK-<番号> <変更を一行>`（このリポの慣習。backend の `<案件名>><ドメイン名>><要件>` の形は使わない）"
+      }
+    },
+    "web-support": {
+      "path": "repos/web-support",
+      "remote": "example/sample-product-web-support",
+      "role": "fe",
+      "test_globs": [
+        "*.test.ts",
+        "*.test.tsx",
+        "*.spec.ts",
+        "*.spec.tsx"
+      ],
+      "protected_paths": [
+        "package-lock.json",
+        ".github/actions/*"
+      ],
+      "playbook": "playbooks/web-support.md",
+      "pbt": {
+        "markers": [
+          "不変条件[:：]"
+        ],
+        "patterns": [
+          "\\bfc\\.(assert|check)\\("
+        ],
+        "requires": {
+          "files": [
+            "package.json",
+            "*/package.json"
+          ],
+          "pattern": "\"fast-check\""
+        }
+      },
+      "setup": "setup/web-support.sh",
+      "repo_rules": [
+        ".claude/CLAUDE.md",
+        ".claude/rules/*.md",
+        ".github/pull_request_template.md"
+      ],
+      "pr": {
+        "title_pattern": "{ticket} .+",
+        "title_hint": "`TASK-<番号> <変更を一行>`（このリポの慣習。backend の `<案件名>><ドメイン名>><要件>` の形は使わない）"
+      }
+    },
+    "backend": {
+      "path": "repos/backend",
+      "remote": "example/sample-product-backend",
+      "role": "be",
+      "scoped_tests": true,
+      "red_first": true,
+      "trace_ac": true,
+      "test_db": true,
+      "test_globs": [
+        "*/tests/*",
+        "*/test_*.py",
+        "test_*.py"
+      ],
+      "protected_paths": [
+        ".github/*",
+        "pyproject.toml",
+        "uv.lock",
+        ".basedpyright/*"
+      ],
+      "playbook": "playbooks/backend.md",
+      "pbt": {
+        "markers": [
+          "不変条件[:：]"
+        ],
+        "patterns": [
+          "@given\\("
+        ],
+        "requires": {
+          "files": [
+            "pyproject.toml"
+          ],
+          "pattern": "[\"']hypothesis\\s*[=<>~!\\[\"']"
+        }
+      },
+      "repo_rules": [
+        "CLAUDE.md",
+        ".github/pull_request_template.md"
+      ]
+    },
+    "web-console": {
+      "path": "repos/web-console",
+      "remote": "example/sample-product-web-console",
+      "role": "fe",
+      "login": true,
+      "test_globs": [
+        "*.spec.ts"
+      ],
+      "protected_paths": [
+        ".github/*",
+        "*/package-lock.json",
+        "*/angular.json",
+        "ConsoleApp/src/app/core/services/sample-generated-api/*"
+      ],
+      "playbook": "playbooks/web-console.md",
+      "pbt": {
+        "markers": [
+          "不変条件[:：]"
+        ],
+        "patterns": [
+          "\\bfc\\.(assert|check)\\("
+        ],
+        "requires": {
+          "files": [
+            "package.json",
+            "*/package.json"
+          ],
+          "pattern": "\"fast-check\""
+        }
+      },
+      "repo_rules": [
+        "CLAUDE.md",
+        "docs/pull_request_template.md"
+      ]
+    },
+    "web-app": {
+      "path": "repos/web-app",
+      "remote": "example/sample-product-web-app",
+      "role": "fe",
+      "test_globs": [
+        "*.test.ts",
+        "*.test.tsx",
+        "*.spec.ts",
+        "*.spec.tsx"
+      ],
+      "protected_paths": [
+        ".github/*",
+        "*/package-lock.json"
+      ],
+      "playbook": "playbooks/web-app.md",
+      "pbt": {
+        "markers": [
+          "不変条件[:：]"
+        ],
+        "patterns": [
+          "\\bfc\\.(assert|check)\\("
+        ],
+        "requires": {
+          "files": [
+            "package.json",
+            "*/package.json"
+          ],
+          "pattern": "\"fast-check\""
+        }
+      },
+      "repo_rules": [
+        "sample-product-web-app/README.md",
+        "docs/pull_request_template.md"
+      ]
+    }
+  },
+  "adapters": {
+    "env": "adapters/env.sh",
+    "login": "adapters/login.sh",
+    "testdb": "adapters/testdb.sh",
+    "regression-e2e": "adapters/regression-e2e.sh"
+  },
+  "e2e": {
+    "repo": "repos/playwright",
+    "repos": {
+      "backend": "origin/develop",
+      "web-console": "origin/develop",
+      "web-app": "origin/develop"
+    }
+  },
+  "accept": {
+    "login_account": "E2E-factory",
+    "be_base": "origin/develop"
+  },
+  "_example": "Fictional integration fixture. Configure your own application before use."
+}

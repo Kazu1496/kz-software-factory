@@ -1,0 +1,39 @@
+{
+  "name": "sample-board",
+  "ticket": {
+    "pattern": "BOARD-\\d+",
+    "design_docs": "notes/sample-board/design-docs"
+  },
+  "branch": {
+    "pattern": "feature/{ticket}",
+    "hint": "feature/BOARD-<番号>（main 起点。後ろに -<slug> を付けない）",
+    "bases": [
+      "origin/main"
+    ]
+  },
+  "pr": {
+    "title_pattern": "{ticket} .+",
+    "title_hint": "`BOARD-<番号> <日本語の説明>`"
+  },
+  "test_db_prefix": "board_",
+  "knowledge": [],
+  "repos": {
+    "sample-board": {
+      "path": "repos/sample-board",
+      "remote": "example/sample-board",
+      "role": "be",
+      "test_globs": [
+        "test/*"
+      ],
+      "protected_paths": [
+        ".github/*",
+        ".clasp.json"
+      ],
+      "playbook": "playbooks/sample-board.md",
+      "repo_rules": [
+        "README.md"
+      ]
+    }
+  },
+  "_example": "Fictional integration fixture. Configure your own application before use."
+}

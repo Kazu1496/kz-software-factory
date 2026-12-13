@@ -1,0 +1,10 @@
+{
+  "title": "TODOアプリの操作手順（架空の例）",
+  "description": "サンプルのトップページからTODO一覧へ移動する。",
+  "baseUrl": "http://localhost:14401",
+  "ignoreConsole": ["`legacyBehavior` is deprecated"],
+  "steps": [
+    { "caption": "トップを開く", "goto": "/", "expect": "text=TODOアプリ", "fullPage": true },
+    { "caption": "一覧を開く", "click": "text=TODO一覧", "expectUrl": "/tasks" }
+  ]
+}

@@ -1,0 +1,171 @@
+{
+  "name": "sample-secondary",
+  "extends": "sample-product",
+  "ticket": {
+    "pattern": "(?:DEMO|BUG)-\\d+",
+    "design_docs": "notes/sample-secondary/design-docs",
+    "url": "https://tickets.example.com/browse/{ticket}"
+  },
+  "branch": {
+    "pattern": "feature/{ticket}",
+    "hint": "feature/<チケット>（DEMO-<番号>、バグは BUG-<番号>。develop 起点。後ろに -<slug> を付けない。リポの GitHub Actions が / より後ろをチケットのキーとして PR のタイトルとチケットのリンクを書き換える）",
+    "bases": [
+      "origin/develop"
+    ]
+  },
+  "pr": {
+    "title_pattern": "{ticket} .+",
+    "title_hint": "`<チケット> <日本語の説明>`（DEMO-<番号> か BUG-<番号>）",
+    "ticket_link": true
+  },
+  "pbt_surfaces": [
+    "money"
+  ],
+  "steps": {
+    "before-done": [
+      {
+        "skill": "sample-test-ticket",
+        "label": "テストチケット",
+        "done_check": ".claude/skills/sample-test-ticket/check_factor_coverage.py"
+      },
+      {
+        "skill": "sample-feature-env",
+        "label": "feature 環境"
+      }
+    ]
+  },
+  "design_records": [
+    {
+      "item": "[DEV] バグ原因",
+      "kinds": [
+        "bugfix"
+      ],
+      "where": "バグのチケットの `[DEV] バグ原因` の欄",
+      "rule": "../sample-product/rules/bug-cause-field.md"
+    }
+  ],
+  "test_db_prefix": "secondary_",
+  "knowledge": [
+    "notes/sample-secondary/architecture/overview.md",
+    "notes/sample-secondary/domain/differences-from-sample-product.md",
+    "notes/sample-secondary/glossary.md",
+    "notes/sample-product/glossary.md",
+    "notes/sample-product/domain/",
+    "notes/sample-product/architecture/"
+  ],
+  "repos": {
+    "backend": {
+      "path": "repos/sample-secondary-backend",
+      "remote": "example/sample-secondary-backend",
+      "role": "be",
+      "scoped_tests": true,
+      "red_first": true,
+      "trace_ac": true,
+      "test_db": true,
+      "test_globs": [
+        "*/tests/*",
+        "*/test_*.py",
+        "test_*.py"
+      ],
+      "protected_paths": [
+        ".github/*",
+        "pyproject.toml",
+        "uv.lock",
+        ".basedpyright/*"
+      ],
+      "playbook": "playbooks/backend.md",
+      "pbt": {
+        "markers": [
+          "不変条件[:：]"
+        ],
+        "patterns": [
+          "@given\\("
+        ],
+        "requires": {
+          "files": [
+            "pyproject.toml"
+          ],
+          "pattern": "[\"']hypothesis\\s*[=<>~!\\[\"']"
+        }
+      },
+      "repo_rules": [
+        "CLAUDE.md",
+        ".github/pull_request_template.md"
+      ]
+    },
+    "web-console": {
+      "path": "repos/sample-secondary-web-console",
+      "remote": "example/sample-secondary-web-console",
+      "role": "fe",
+      "test_globs": [
+        "*.spec.ts"
+      ],
+      "protected_paths": [
+        ".github/*",
+        "*/package-lock.json",
+        "*/angular.json",
+        "ConsoleApp/src/app/core/services/sample-generated-api/*"
+      ],
+      "playbook": "playbooks/web-console.md",
+      "pbt": {
+        "markers": [
+          "不変条件[:：]"
+        ],
+        "patterns": [
+          "\\bfc\\.(assert|check)\\("
+        ],
+        "requires": {
+          "files": [
+            "package.json",
+            "*/package.json"
+          ],
+          "pattern": "\"fast-check\""
+        }
+      },
+      "repo_rules": [
+        "CLAUDE.md",
+        "docs/pull_request_template.md"
+      ]
+    },
+    "web-secondary": {
+      "path": "repos/sample-secondary-web-secondary",
+      "remote": "example/sample-secondary-web-secondary",
+      "role": "fe",
+      "test_globs": [
+        "*.test.ts",
+        "*.test.tsx",
+        "*.spec.ts",
+        "*.spec.tsx"
+      ],
+      "protected_paths": [
+        ".github/*",
+        "*/package-lock.json",
+        "sample-secondary-customer/.env*"
+      ],
+      "playbook": "playbooks/web-secondary.md",
+      "pbt": {
+        "markers": [
+          "不変条件[:：]"
+        ],
+        "patterns": [
+          "\\bfc\\.(assert|check)\\("
+        ],
+        "requires": {
+          "files": [
+            "package.json",
+            "*/package.json"
+          ],
+          "pattern": "\"fast-check\""
+        }
+      },
+      "repo_rules": [
+        "sample-secondary-customer/README.md",
+        "docs/pull_request_template.md"
+      ]
+    }
+  },
+  "adapters": {
+    "testdb": "adapters/testdb.sh"
+  },
+  "_example": "Fictional integration fixture. Configure your own application before use."
+}

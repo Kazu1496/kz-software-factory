@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+"""task gate: タスクのブランチが、レビューに進めてよい状態かを機械で判定する。
+
+使い方:
+  factory/bin/gate <job> <task>
+    タスクが gate のときに、オーケストレーターが実行する。
+    結果を tasks/<task>/round-<N>/checks.md（1 行目 GATE: PASS|FAIL）と checks.log に書く。
+  factory/bin/gate <job> --regression
+    job が accepting で画面が起動しているときに実行する（時間がかかるので run_in_background で）。plan の「## 回帰の範囲」の
+    E2E のシナリオを、パックの regression-e2e アダプタで流し、acceptance/round-<N>/regression.md（1 行目 REGRESS: PASS|FAIL）に書く。
+    job.json は読むだけ（ロックしない）
+  factory/bin/gate <job> --integration
+    job が integrating のときに実行する。リポごとの統合ブランチ（factory/<チケット>-<slug>。push しない）を
+    根の起点に戻してから、タスクのブランチを依存の順に --no-ff で取り込み、リポのチェックを全タスクのテストで流す。
+    結果を integration/round-<N>/checks.md に書く。衝突したら取り込みを止めて FAIL
+
+検査（どれか 1 つでも NG なら FAIL）:
+  - 担当パス: 起点からの変更が、plan の「## タスク分割」の担当パスの中に収まっている
+  - 保護パス: パック（products/<名前>/product.json）のリポごとの protected_paths を変えていない
+  - 禁止パターン: ルールの forbid（rules・パックの rules の front matter）を、起点から足した行と push 前のコミットの件名に当てる
+  - テスト先行（red_first のリポ）: 本番コードを変える最初のコミットより前に、テストだけのコミットがある
+  - AC とテストの対応（trace_ac のリポ）: build.md の「## テスト対応表」と、タスクが担当する AC を trace-ac.py で照合
+  - リポのチェック: ワークスペース側のパックの checks/<repo>.sh（ブランチ側で書き換えて通せない）
+    種別のテストの範囲を FACTORY_TEST_SCOPE（related / affected / full）で渡す。人が `job known-failure` で記録した
+    既知の失敗（起点の既存の不具合）を FACTORY_KNOWN_FAILURES で渡す
+  - テストを変えない（refactor）: 起点にある既存のテストを変えていない・消していない（build.md の「## テストの変更」に挙げたものは通す）
+  - プロパティベーステスト（refactor 以外）: 影響面がパックの pbt_surfaces に当たり、本番コードを変えたタスクで、足したテストに
+    PBT（リポの pbt.markers の目印か、ライブラリが依存にあるときの pbt.patterns）か、build.md の「## PBT」（書かない理由）がある
+  - テストを止めない（全種別）: テストのファイルに足した行に skip・only・xfail（`@pytest.mark.skip`・`it.skip(` 等）が無い
+  - 起点との比較（scoped_tests のリポ）: bugfix は、本番コードの前のテストだけのコミットで再現テストが落ちる。
+    refactor は、起点でも同じ範囲のテストが通る（作業ツリーを一時的にそのコミットへ切り替えて、lint を飛ばして流す）
+
+終了コード: 0 = PASS / 1 = FAIL / 2 = 使い方・状態の誤り
+"""
+
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+WORKSPACE = Path(__file__).resolve().parents[2]
+FACTORY = WORKSPACE / "factory"
+HARNESS = WORKSPACE / "scripts" / "harness"
+sys.path.insert(0, str(FACTORY / "lib"))
+import product as P  # noqa: E402
+import kinds as K  # noqa: E402
+import rule_layers as R  # noqa: E402
+TAIL = 80
+
+
+def die(msg):
+    print(f"gate: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+class GitError(Exception):
+    pass
+
+
+def git(worktree, *args):
+    res = subprocess.run(["git", "-C", worktree, *args], capture_output=True, text=True, errors="replace")
+    if res.returncode != 0:
+        raise GitError(f"`git {' '.join(args)}` が失敗: {res.stderr.strip()}")
+    return res.stdout
+
+
+def section(text, heading):
+    m = re.search(rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return m.group(1) if m else None
+
+
+def is_test(path, globs):
+    return any(fnmatch.fnmatch(path, g) for g in globs)
+
+
+def task_origin(t, base):
+    """このタスクの変更の起点。使い回したブランチは job が始めたときの HEAD（t["start"]）、新しく切ったブランチは
+    base との merge-base（base が先に進んでも、その差をタスクの変更に数えない）。
+    タスクの差分を見る検査（trace-ac を含む）はすべてここから起点を取る（検査ごとに決めない）。"""
+    return t.get("start") or git(t["worktree"], "merge-base", base, "HEAD").strip()
+
+
+def changed_paths(worktree, base):
+    """起点からの変更を [(状態, 元のパス, 今のパス)] で。"""
+    out = []
+    for line in git(worktree, "diff", "--name-status", "-M", f"{base}...HEAD").splitlines():
+        status, *paths = line.split("\t")
+        out.append((status[0], paths[0], paths[-1]))
+    return out
+
+
+def check_owned(changes, owned):
+    bad = []
+    for status, old, new in changes:
+        for p in {old, new}:
+            if not any(fnmatch.fnmatch(p, pat) for pat in owned):
+                bad.append(f"{status} {p}")
+    return sorted(set(bad))
+
+
+def check_protected(changes, protected):
+    """保護パスに当たる変更（追加・コピーの先も含む）。"""
+    bad = []
+    for status, old, new in changes:
+        for p in {old, new}:
+            if any(fnmatch.fnmatch(p, pat) for pat in protected):
+                bad.append(f"{status} {p}")
+    return sorted(set(bad))
+
+
+def check_factory_unchanged(prod):
+    """ワークスペース側の factory（スクリプト・設定）・共通ルール・パック（継承元を含む。チェック・アダプタ）が、コミットされた版のままか。"""
+    if WORKSPACE not in prod.checks_dir.parents:
+        return None  # テストでチェックを差し替えているとき
+    dirs = [d.relative_to(WORKSPACE) for d in prod.chain_dirs() if WORKSPACE in d.parents]
+    res = subprocess.run(["git", "-C", WORKSPACE, "status", "--porcelain", "--", "factory/bin", "factory/lib",
+                          "factory/config.json", "rules", *dirs], capture_output=True, text=True, errors="replace")
+    changed = res.stdout.strip()
+    return f"ワークスペースの factory がコミットされた版から変わっている:\n{changed}" if changed else None
+
+
+def check_forbidden(prod, role, worktree, base, task_ticket=None):
+    """ルールの forbid（rules の front matter）を、起点から足した行とコミットの件名に当てる。違反の文の list。"""
+    try:
+        items = R.forbids(prod, role, task_ticket=task_ticket)
+    except (R.RuleError, P.ProductError) as e:
+        return [f"ルールの forbid を読めない: {e}"]
+    diff = git(worktree, "-c", "core.quotePath=false", "diff", f"{base}...HEAD", "-U0", "--no-color")
+    out = R.violations_in_lines(items, R.added_lines(diff))
+    # push 済みのコミットは force push しないと直せないので、件名は push 前のものだけを見る
+    branch = git(worktree, "branch", "--show-current").strip()
+    pushed = f"refs/remotes/origin/{branch}"
+    exists = subprocess.run(["git", "-C", worktree, "rev-parse", "--verify", "-q", pushed], capture_output=True).returncode == 0
+    subjects = git(worktree, "log", "--no-merges", "--format=%s", f"{base}..HEAD",
+                   *(["--not", pushed] if branch and exists else [])).splitlines()
+    return out + R.violations_in_texts(items, "commit_subject", subjects)
+
+
+def check_red_first(worktree, base, globs):
+    """本番コードを変える最初のコミットより前に、テストだけのコミットがあるか。問題があれば文を返す。"""
+    commits = git(worktree, "rev-list", "--reverse", f"{base}..HEAD").split()
+    saw_test_only = False
+    for c in commits:
+        files = [f for f in git(worktree, "diff-tree", "--no-commit-id", "--name-only", "-r", c).splitlines() if f]
+        if not files:
+            continue
+        if all(is_test(f, globs) for f in files):
+            saw_test_only = True
+            continue
+        if not saw_test_only:
+            return f"本番コードを変える最初のコミット {c[:7]} より前に、テストだけのコミットが無い"
+        return None
+    if not saw_test_only:
+        return "テストのコミットが無い"
+    return None
+
+
+def trace_ac(jd, job, tid, t):
+    """タスクの AC と build.md のテスト対応表を trace-ac.py で照合する。(ok, 出力, テストモジュール)"""
+    spec = (jd / f"spec-v{job['spec_version']}" / t["plan"]).read_text()
+    build = (jd / "tasks" / tid / "build.md").read_text()
+    ac_rows = [ln for ln in (section(spec, "受け入れ条件") or "").splitlines() if ln.strip().startswith("|")]
+    first_cell = lambda ln: ln.strip().strip("|").split("|")[0].strip()
+    head, rows = ac_rows[:2], [r for r in ac_rows[2:] if first_cell(r) in t["ac"]]
+    mapping = section(build, "テスト対応表")
+    if mapping is None:
+        return False, "build.md に「## テスト対応表」が無い", []
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+        f.write("## 受け入れ条件\n\n" + "\n".join(head + rows) + "\n\n## テスト対応表\n" + mapping)
+        tmp = f.name
+    origin = task_origin(t, t["base"])
+    res = subprocess.run([sys.executable, HARNESS / "trace-ac.py", "tests", tmp, t["worktree"], origin],
+                         capture_output=True, text=True, errors="replace")
+    os.unlink(tmp)
+    return res.returncode == 0, (res.stdout + res.stderr).strip(), test_modules(mapping)
+
+
+def test_modules(mapping):
+    return sorted({m.group(1).replace("/", ".") for m in re.finditer(r"`?([\w/]+)\.py::", mapping or "")})
+
+
+def checks_env(scope, skip_lint=False, changed=None):
+    """checks/<repo>.sh に渡す環境変数。FACTORY_TEST_SCOPE: related（渡したテストだけ）/ affected（変えたファイルに関係する
+    テスト）/ full（リポ全体）。FACTORY_SKIP_LINT=1: lint・型を飛ばしてテストだけ。FACTORY_CHANGED_FILES: 変えたファイル
+    （改行区切り。起点に切り替えて流すときは git diff で取れないので渡す）。範囲を選べないリポのチェックは無視してよい。"""
+    env = {**os.environ, "FACTORY_TEST_SCOPE": scope}
+    if skip_lint:
+        env["FACTORY_SKIP_LINT"] = "1"
+    if changed is not None:
+        env["FACTORY_CHANGED_FILES"] = "\n".join(changed)
+    return env
+
+
+def frozen_test_changes(changes, globs, build_md):
+    """起点にあったテストのファイルの変更・削除・移動のうち、build.md の「## テストの変更」に挙げていないもの。"""
+    allowed = section(build_md.read_text(), "テストの変更") or "" if build_md.exists() else ""
+    out = []
+    for status, old, new in changes:
+        if status in ("A", "C") or not is_test(old, globs):
+            continue
+        if old in allowed or new in allowed:
+            continue
+        out.append(f"{status} {old}" + (f" → {new}" if new != old else ""))
+    return sorted(set(out))
+
+
+# テストを止めて通すための書き方（足した行だけを見る）。assert の緩めは判断が要るので数えない
+SKIP_PATTERNS = [re.compile(p) for p in (
+    r"@unittest\.skip", r"@pytest\.mark\.(skip|xfail)", r"self\.skipTest\(",
+    r"\b(it|describe|test)\.(skip|only)\(", r"\b(xit|xdescribe|fit|fdescribe)\(",
+)]
+
+
+def added_skips(worktree, base, changes, globs):
+    """テストのファイルに足した行のうち、skip・only・xfail にするもの。[(ファイル, 行)]。起点にあった行は数えない。"""
+    return [(p, ln) for p, ln in added_test_lines(worktree, base, changes, globs) if any(r.search(ln) for r in SKIP_PATTERNS)]
+
+
+def added_test_lines(worktree, base, changes, globs):
+    """テストのファイルに足した行。[(ファイル, 行)]。起点にあった行は数えない。"""
+    files = sorted({new for status, _, new in changes if status != "D" and is_test(new, globs)})
+    if not files:
+        return []
+    out, path = [], None
+    for line in git(worktree, "diff", "-U0", "-M", f"{base}...HEAD", "--", *files).splitlines():
+        if line.startswith("+++ b/"):
+            path = line[6:]
+        elif line.startswith("+") and not line.startswith("+++"):
+            out.append((path, line[1:].strip()))
+    return out
+
+
+def check_pbt(prod, job, repo_conf, worktree, base, changes, build_md):
+    """影響面が pbt_surfaces に当たる job で、本番コードを変えたタスクに、プロパティベーステスト（PBT）か書かない理由を求める。
+    (問題の文 | None, checks.md に書く文)。設定の無いリポは求めない。PBT と見なすのは、リポの markers（ライブラリなしで書いた
+    PBT の目印）と、ライブラリが依存にあるときの patterns（ライブラリの呼び出し）。"""
+    conf = repo_conf.get("pbt")
+    hit = sorted(set(job.get("surfaces") or []) & set(prod.pbt_surfaces))
+    if not conf or not hit:
+        return None, "対象外（影響面が PBT を求めるもの（" + (", ".join(prod.pbt_surfaces) or "なし") + "）に当たらないか、リポに pbt の設定が無い）。"
+    globs = repo_conf["test_globs"]
+    if not any(status != "D" and not is_test(new, globs) for status, _, new in changes):
+        return None, "対象外（本番コードの変更なし）。"
+    req = conf["requires"]
+    has_library = any(f.is_file() and re.search(req["pattern"], f.read_text(errors="replace"))
+                      for g in req["files"] for f in Path(worktree).glob(g))
+    accepted = list(conf.get("markers") or []) + (conf["patterns"] if has_library else [])
+    if not accepted:
+        return None, f"対象外（PBT のライブラリが依存に無く、ライブラリなしの目印（markers）も無い: {', '.join(req['files'])} に `{req['pattern']}` が無い）。"
+    regexes = [re.compile(p) for p in accepted]
+    pbt = [(p, ln) for p, ln in added_test_lines(worktree, base, changes, globs) if any(r.search(ln) for r in regexes)]
+    if pbt:
+        return None, "PBT を足した:\n" + "\n".join(f"- {p}: `{ln}`" for p, ln in pbt)
+    reason = (section(build_md.read_text(), "PBT") or "").strip() if build_md.exists() else ""
+    if reason:
+        return None, f"PBT を書かない理由（build.md の「## PBT」）:\n{reason}"
+    library = "" if has_library else "（ライブラリは依存に無いので、ライブラリなしで書く）"
+    return (f"影響面 {', '.join(hit)} の job なのに、プロパティベーステストも build.md の「## PBT」（書かない理由）も無い",
+            "足したテストに PBT（" + " / ".join(f"`{p}`" for p in accepted) + f"）が無く、build.md に「## PBT」も無い{library}。"
+            "rules/property-based-tests.md に当たるロジックなら PBT を書き、当たらなければ理由を「## PBT」に書く。")
+
+
+def first_prod_commit(worktree, base, globs):
+    """本番コードを変える最初のコミットの 1 つ前（テストだけのコミットの最後）。無ければ None。"""
+    prev = None
+    for c in git(worktree, "rev-list", "--reverse", f"{base}..HEAD").split():
+        files = [f for f in git(worktree, "diff-tree", "--no-commit-id", "--name-only", "-r", c).splitlines() if f]
+        if files and not all(is_test(f, globs) for f in files):
+            return prev
+        prev = c
+    return None
+
+
+def check_baseline(prod, t, wt, base, mode, scope, modules, changes):
+    """起点との比較。(問題の文か None, checks.md に書く文)。作業ツリーをそのコミットへ一時的に切り替えて流し、必ず戻す。"""
+    globs = prod.repos[t["repo"]]["test_globs"]
+    if mode == "red":
+        at = first_prod_commit(wt, task_origin(t, base), globs)
+        if at is None:
+            return "本番コードの前に、再現テストだけのコミットが無い（bugfix）", "再現テストだけのコミットが見つからない。"
+        if not modules:
+            return None, "再現テストのモジュールが無い（テスト対応表に載せたテストで確かめる）。比較を飛ばした。"
+        # そのコミットにまだ無いテスト（あとのコミットで足したもの）は流さない（import の失敗で「落ちた」ことにしない）
+        modules = [m for m in modules if subprocess.run(["git", "-C", wt, "cat-file", "-e", f"{at}:{m.replace('.', '/')}.py"],
+                                                        capture_output=True).returncode == 0]
+        if not modules:
+            return "テスト対応表のテストが、再現テストだけのコミットにまだ無い（再現テストを先にコミットする）", "流すテストが無い。"
+        expect_fail, label, changed = True, f"再現テストだけのコミット {at[:7]}", None
+        scope = "related"
+    else:
+        at = git(wt, "rev-parse", base).strip()
+        expect_fail, label = False, f"起点 {base}（{at[:7]}）"
+        changed = [p for _, old, new in changes for p in {old, new}]
+    branch = git(wt, "branch", "--show-current").strip()
+    if not branch:
+        return "作業ツリーがブランチにいない（起点との比較のために切り替えられない）", "ブランチにいない。"
+    try:
+        git(wt, "switch", "--detach", "-q", at)
+        res = subprocess.run(["sh", prod.checks_dir / f"{t['repo']}.sh", base, t["test_db"] or "", *modules],
+                             cwd=wt, capture_output=True, text=True, errors="replace",
+                             env=checks_env(scope, skip_lint=True, changed=changed))
+    finally:
+        git(wt, "switch", "-q", branch)
+    tail = "\n".join((res.stdout + res.stderr).rstrip().splitlines()[-20:])
+    body = f"{label} で checks/{t['repo']}.sh（lint なし、範囲 {scope}）: exit {res.returncode}\n\n```\n{tail}\n```"
+    if expect_fail and res.returncode == 0:
+        return "再現テストが、修正の前（テストだけのコミット）で落ちない。不具合を再現できていない", body
+    if not expect_fail and res.returncode != 0:
+        return ("起点でもテストが落ちる（リファクタの前から赤い）。builder では直せないので、BLOCKED にして人に上げる"), body
+    return None, body
+
+
+def regression(job_id, prod, jd, job):
+    """回帰の E2E（bugfix）。regression-e2e アダプタでシナリオを流し、acceptance/round-N/regression.md を書く。"""
+    if job["stage"] != "accepting":
+        die(f"job が accepting ではない（{job['stage']}）")
+    if not job.get("env"):
+        die("画面が起動していない（`job env <job> up` のあと）")
+    script = prod.adapter("regression-e2e") or die(f"{prod.name} のパックに regression-e2e アダプタが無い")
+    scenarios = job.get("e2e") or die("回帰の E2E のシナリオが無い（plan の「## 回帰の範囲」の E2E:）")
+    out_dir = jd / "acceptance" / f"round-{job['accept_round']}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    mark = out_dir / "regression.running"
+    mark.write_text(f"{os.getpid()}\n")
+    try:
+        start = time.monotonic()
+        res = subprocess.run(["sh", script, str(out_dir / "env.md"), str(out_dir / "regression"), *scenarios],
+                             capture_output=True, text=True, errors="replace")
+        seconds = int(time.monotonic() - start)
+        log = res.stdout + res.stderr
+        (out_dir / "regression.log").write_text(log)
+        if res.returncode == 2:  # 前提が無い（シナリオのリポ・.env のひな形・npm ci）。結果は書かない
+            die(f"regression-e2e アダプタの前提が無い: {res.stderr.strip()[-500:]}")
+        verdict = "PASS" if res.returncode == 0 else "FAIL"
+        failed = [ln.split("=", 1)[1] for ln in res.stdout.splitlines() if ln.startswith("failed=")]
+        tail = "\n".join(log.rstrip().splitlines()[-TAIL:])
+        (out_dir / "regression.md").write_text(
+            f"REGRESS: {verdict}\n\n## Summary\n- シナリオ {len(scenarios)} 件を流した（{seconds} 秒、exit {res.returncode}）\n"
+            + "".join(f"- 落ちた: {f}\n" for f in failed)
+            + ("- 落ちたシナリオは、作り直すか、既存の不具合・不安定として回帰の範囲から外すかを人が決める\n" if verdict == "FAIL" else "")
+            + "\n## シナリオ\n" + "".join(f"- {s}\n" for s in scenarios)
+            + f"\n## regression.log の最後の {TAIL} 行\n\n```\n{tail}\n```\n")
+    finally:
+        mark.unlink(missing_ok=True)
+    print(f"REGRESS: {verdict}（{job_id} 受け入れ round {job['accept_round']}" + (f": 落ちた {', '.join(failed)}" if failed else "") + "）")
+    sys.exit(0 if verdict == "PASS" else 1)
+
+
+def topo(job):
+    order, seen = [], set()
+
+    def visit(tid):
+        if tid in seen:
+            return
+        seen.add(tid)
+        for d in job["tasks"][tid]["deps"]:
+            visit(d)
+        order.append(tid)
+
+    for tid in sorted(job["tasks"]):
+        visit(tid)
+    return order
+
+
+def integration(job_id, prod, jd, job):
+    if job["stage"] != "integrating":
+        die(f"job が integrating ではない（{job['stage']}）")
+    integ = job.get("integration") or die("統合の worktree が無い（advance integrating で作る）")
+    out_dir = jd / "integration" / f"round-{job['integration_round']}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    problems, sections, logs = [], [], []
+    for repo, wt in sorted(integ["worktrees"].items()):
+        tasks = [tid for tid in topo(job) if job["tasks"][tid]["repo"] == repo]
+        base = (integ.get("bases") or {}).get(repo) or next(  # bases が無いのは、これを足す前に統合を始めた job
+            job["tasks"][tid]["base_spec"] for tid in tasks if job["tasks"][tid]["base_spec"] not in job["tasks"])
+        merged, conflict = [], None
+        try:
+            # reset --hard するのは factory の統合ブランチの worktree だけ（メインのチェックアウトやタスクの worktree を消さない）
+            current = git(wt, "branch", "--show-current").strip()
+            main_wt = git(wt, "worktree", "list", "--porcelain").splitlines()[0].split(" ", 1)[1]
+            if current != integ["branch"] or not integ["branch"].startswith("factory/") or Path(main_wt).resolve() == Path(wt).resolve():
+                raise GitError(f"{wt} は統合ブランチの worktree ではない（ブランチ {current}）。reset しない")
+            git(wt, "merge", "--abort") if (Path(git(wt, "rev-parse", "--absolute-git-dir").strip()) / "MERGE_HEAD").exists() else None
+            if base.startswith("origin/"):
+                git(wt, "fetch", "origin", base.split("/", 1)[1])
+            git(wt, "reset", "--hard", base)  # 統合ブランチは factory のもの（人の作業は無い）
+            git(wt, "clean", "-fd")  # 前の round の未追跡のファイルを残さない（.gitignore のもの＝node_modules は残す）
+            for tid in tasks:
+                branch = job["tasks"][tid]["branch"]
+                res = subprocess.run(["git", "-C", wt, "merge", "--no-ff", "--no-edit", "-m",
+                                      f"factory: {tid} を統合", branch], capture_output=True, text=True, errors="replace")
+                if res.returncode != 0:
+                    files = git(wt, "diff", "--name-only", "--diff-filter=U").split()
+                    subprocess.run(["git", "-C", wt, "merge", "--abort"], capture_output=True)
+                    conflict = f"{tid}（{branch}）の取り込みで衝突: {', '.join(files) or res.stderr.strip()}"
+                    break
+                merged.append(tid)
+        except GitError as e:
+            conflict = str(e)
+        if conflict:
+            problems.append(f"{repo}: {conflict}")
+            sections.append(f"## {repo}\n取り込めたタスク: {', '.join(merged) or 'なし'}\n\n衝突: {conflict}")
+            continue
+        modules = []
+        if prod.flag(repo, "trace_ac") and K.of_job(job, prod)["trace_ac"]:
+            for tid in tasks:
+                build = jd / "tasks" / tid / "build.md"
+                modules += test_modules(section(build.read_text(), "テスト対応表") if build.exists() else "")
+        start = time.monotonic()
+        scope = K.of_job(job, prod)["test_scope"]["integration"]
+        res = subprocess.run(["sh", prod.checks_dir / f"{repo}.sh", base,
+                              (integ.get("test_db") or "") if prod.flag(repo, "test_db") else "",
+                              *sorted(set(modules))], cwd=wt, capture_output=True, text=True, errors="replace",
+                             env=checks_env(scope))
+        seconds = int(time.monotonic() - start)
+        log = res.stdout + res.stderr
+        logs.append(f"===== {repo}\n{log}")
+        if res.returncode != 0:
+            problems.append(f"{repo}: checks/{repo}.sh が exit {res.returncode}")
+        tail = "\n".join(log.rstrip().splitlines()[-TAIL:])
+        sections.append(f"## {repo}\n取り込んだタスク: {', '.join(merged)}（起点 {base}、HEAD {git(wt, 'rev-parse', 'HEAD').strip()[:7]}）\n\n"
+                        f"checks/{repo}.sh: exit {res.returncode}（{seconds} 秒、テストモジュール {len(set(modules))} 個、範囲 {scope}）\n\n```\n{tail}\n```")
+    (out_dir / "checks.log").write_text("\n".join(logs))
+    verdict = "FAIL" if problems else "PASS"
+    summary = problems or [f"{', '.join(sorted(integ['worktrees']))} を統合し、チェックが通った"]
+    (out_dir / "checks.md").write_text(
+        f"GATE: {verdict}\nBRANCH: {integ['branch']}\n\n## Summary\n" + "\n".join(f"- {x}" for x in summary)
+        + "\n\n" + "\n\n".join(sections) + "\n")
+    print(f"GATE: {verdict}（{job_id} 統合 round {job['integration_round']}" + (f": {'; '.join(problems)}" if problems else "") + "）")
+    sys.exit(0 if verdict == "PASS" else 1)
+
+
+def main(argv):
+    if len(argv) != 2:
+        die(__doc__.strip())
+    job_id, tid = argv
+    try:
+        prod, ticket, slug = P.parse_job_id(job_id)
+    except P.ProductError as e:
+        die(str(e))
+    jd = prod.design_docs / ticket / "works" / slug / "job"
+    if not (jd / "job.json").exists():
+        die(f"job が無い: {job_id}")
+    job = json.loads((jd / "job.json").read_text())
+    # 人が記録した既知の失敗（起点の既存の不具合）。checks_env が os.environ ごとリポのチェックに渡す
+    os.environ["FACTORY_KNOWN_FAILURES"] = "\n".join(k["test"] for k in job.get("known_failures", []))
+    if tid == "--integration":
+        integration(job_id, prod, jd, job)
+    if tid == "--regression":
+        regression(job_id, prod, jd, job)
+    t = job["tasks"].get(tid) or die(f"タスクが無い: {tid}")
+    if t["stage"] != "gate":
+        die(f"{tid} は gate ではない（{t['stage']}）")
+    repo_conf = prod.repos[t["repo"]]
+    wt, base = t["worktree"], t["base"]
+    round_dir = jd / "tasks" / tid / f"round-{t['round']}"
+    round_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        run_gate(job_id, prod, jd, tid, job, t, repo_conf, wt, base, round_dir)
+    except GitError as e:
+        (round_dir / "checks.md").write_text(
+            f"GATE: FAIL\nCOMMIT: unknown\n\n## Summary\n- git の操作が失敗した: {e}\n")
+        print(f"GATE: FAIL（{job_id} {tid} round {t['round']}: {e}）")
+        sys.exit(1)
+
+
+def premise_section(round_dir, n, problems):
+    """前の round の gate も FAIL なら、直し方ではなく前提を疑わせる節（builder は FAIL のたびに checks.md を読む）。
+
+    同じ見立てで 2 回直して 2 回とも落ちたら、3 回目も同じ見立てで直すと上限まで同じ所で落ち続けやすい。"""
+    prev = round_dir.parent / f"round-{n - 1}" / "checks.md"
+    if n < 2 or not prev.exists():
+        return ""
+    text = prev.read_text()
+    if not text.startswith("GATE: FAIL"):
+        return ""
+    before = [line for line in (section(text, "Summary") or "").strip().splitlines() if not line.startswith("- コミット ")]
+    now = [f"- {p}" for p in problems]
+    return ("## 前提を疑う\n"
+            f"round {n - 1} と round {n} の gate が続けて FAIL。直し方を変える前に、2 回の直し方が共通して置いていた前提を疑う"
+            "（factory-builder の「前提を疑う」）。\n\n"
+            f"round {n - 1}:\n" + "\n".join(before) + f"\n\nround {n}:\n" + "\n".join(now))
+
+
+def run_gate(job_id, prod, jd, tid, job, t, repo_conf, wt, base, round_dir):
+    commit = git(wt, "rev-parse", "HEAD").strip()
+    origin = task_origin(t, base)
+    changes = changed_paths(wt, origin)
+    problems, sections = [], []
+
+    tampered = check_factory_unchanged(prod)
+    if tampered:
+        problems.append("ワークスペースの factory が変わっている")
+        sections.append("## factory\n" + tampered)
+
+    outside = check_owned(changes, t["owned"])
+    if outside:
+        problems.append(f"担当パスの外を変えている: {len(outside)} 件")
+    sections.append("## 担当パス\n" + ("\n".join(f"- {p}" for p in outside) if outside else "すべて担当パスの中。"))
+
+    protected = check_protected(changes, repo_conf["protected_paths"])
+    if protected:
+        problems.append(f"保護パスを変えている: {', '.join(protected)}")
+    sections.append("## 保護パス\n" + ("\n".join(f"- {p}" for p in protected) if protected else "変更なし。"))
+
+    forbidden = check_forbidden(prod, prod.role(t["repo"]), wt, origin, t.get("ticket") or prod.branch_ticket(t["branch"]))
+    if forbidden:
+        problems.append(f"禁止パターンに当たる: {len(forbidden)} 件（checks.md の「## 禁止パターン」）")
+    sections.append("## 禁止パターン\n" + ("\n".join(f"- {v}" for v in forbidden) if forbidden
+                                         else "起点から足した行・コミットの件名に該当なし。"))
+
+    prof = K.of_job(job, prod)
+    if repo_conf.get("red_first") and prof["red_first"]:
+        red = check_red_first(wt, origin, repo_conf["test_globs"])
+        if red:
+            problems.append(red)
+        sections.append("## テスト先行\n" + (red or "テストだけのコミットが本番コードより先にある。"))
+
+    modules = []
+    if repo_conf.get("trace_ac") and prof["trace_ac"]:
+        ok, out, modules = trace_ac(jd, job, tid, t)
+        if not ok:
+            problems.append("AC とテストの対応に抜けがある（trace-ac.py）")
+        sections.append(f"## AC とテストの対応\n```\n{out}\n```")
+
+    if prof["freeze_tests"]:
+        touched = frozen_test_changes(changes, repo_conf["test_globs"], jd / "tasks" / tid / "build.md")
+        if touched:
+            problems.append(f"既存のテストを変えている: {len(touched)} 件（refactor はテストを変えない。理由があれば build.md の「## テストの変更」に挙げる）")
+        sections.append("## テストを変えない\n" + ("\n".join(f"- {p}" for p in touched) if touched
+                                                 else "既存のテストの変更・削除なし（足したテストは数えない）。"))
+
+    skips = added_skips(wt, origin, changes, repo_conf["test_globs"])
+    if skips:
+        problems.append(f"テストを skip・only・xfail にしている: {len(skips)} 件（テストを止めずに実装を直す。仕様どおりに落ちるなら問い（Q）に出す）")
+    sections.append("## テストを止めていない\n" + ("\n".join(f"- {p}: `{ln}`" for p, ln in skips) if skips
+                                                 else "足した行に skip・only・xfail なし。"))
+
+    if not prof["freeze_tests"]:
+        problem, text = check_pbt(prod, job, repo_conf, wt, origin, changes, jd / "tasks" / tid / "build.md")
+        if problem:
+            problems.append(problem)
+        sections.append("## プロパティベーステスト\n" + text)
+
+    scope = prof["test_scope"]["task"]
+    if prof["baseline"] and repo_conf.get("scoped_tests"):
+        problem, text = check_baseline(prod, t, wt, base, prof["baseline"], scope, modules, changes)
+        if problem:
+            problems.append(problem)
+        sections.append("## 起点との比較\n" + text)
+
+    start = time.monotonic()
+    res = subprocess.run(["sh", prod.checks_dir / f"{t['repo']}.sh", base, t["test_db"] or "", *modules],
+                         cwd=wt, capture_output=True, text=True, errors="replace", env=checks_env(scope))
+    seconds = int(time.monotonic() - start)
+    log = res.stdout + res.stderr
+    (round_dir / "checks.log").write_text(log)
+    if res.returncode != 0:
+        problems.append(f"checks/{t['repo']}.sh が exit {res.returncode}")
+    tail = "\n".join(log.rstrip().splitlines()[-TAIL:])
+    sections.append(f"## checks/{t['repo']}.sh\nexit {res.returncode}（{seconds} 秒）。checks.log の最後の {TAIL} 行:\n\n```\n{tail}\n```")
+
+    verdict = "FAIL" if problems else "PASS"
+    if verdict == "FAIL":
+        premise = premise_section(round_dir, t["round"], problems)
+        if premise:
+            sections.insert(0, premise)
+    summary = problems or [f"検査はすべて通過（checks/{t['repo']}.sh {seconds} 秒、テストモジュール {len(modules)} 個、範囲 {scope}）"]
+    summary.append(f"コミット {commit[:7]}（起点 {base}）")
+    (round_dir / "checks.md").write_text(
+        f"GATE: {verdict}\nCOMMIT: {commit}\n\n## Summary\n"
+        + "\n".join(f"- {s}" for s in summary) + "\n\n" + "\n\n".join(sections) + "\n"
+    )
+    print(f"GATE: {verdict}（{job_id} {tid} round {t['round']}" + (f": {'; '.join(problems)}" if problems else "") + "）")
+    sys.exit(0 if verdict == "PASS" else 1)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

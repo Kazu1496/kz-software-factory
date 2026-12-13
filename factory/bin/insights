@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""人の介入の集計と、改善の種（findings）。中身は factory/lib/interventions.py。
+
+使い方:
+  factory/bin/insights [--job <チケット>/<slug>] [--no-practice]   job ごと・工程ごとの介入を表で出す
+  factory/bin/insights --json [...]                                 同じものを JSON で（ダッシュボードの /api/interventions と同じ形）
+  factory/bin/insights findings [--json] [--no-practice]            複数の job にまたがる改善の種（Issue の候補）
+  factory/bin/insights escapes [--json] [--no-practice] [--job ...] 人の PR レビューの指摘のうち、自律のレビューが拾えなかったもの（すり抜け）
+  factory/bin/insights costs [--json] [--no-practice] [--job ...]   ステップ（工程）・エージェント・モデルごとのトークンとコスト、
+                                                                    初回と作り直しの内訳（API 相当の目安。オーケストレーターを含む。作り直す前の試行は prior）、
+                                                                    種別 × リスクごとの件数・中央値・幅（done の job だけ）
+  factory/bin/insights effort [<YYYY-MM>] [--json]                  月初の工数割合の下書き: その月（省くと前月）に job の工程にいた時間を、
+                                                                    実装する要件のチケット（SAMPLE は REQ）別に集計する（要件定義は数えない。
+                                                                    設計は job の記録に無いので本人が足す。経理のシートへの入力は本人）
+
+数字で施策の効果を言う前の読み方は notes/harness/measurement.md。施策を 1 つずつ試す手順は notes/harness/tuning.md。
+
+数えるもの: 問いの確認（仮決定どおり）・問いの答えで作り直し・止まった job を動かした・PR レビューで差し戻し。
+設計セッション（factory-design）の中のやりとりは job の記録に無いので数えない。
+"""
+
+import json
+import sys
+from pathlib import Path
+
+FACTORY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(FACTORY / "lib"))
+import costs as C  # noqa: E402
+import effort as EF  # noqa: E402
+import escapes as E  # noqa: E402
+import interventions as I  # noqa: E402
+import product as P  # noqa: E402
+import timeline as T  # noqa: E402
+
+PRICES = json.loads((FACTORY / "config.json").read_text()).get("prices_usd_per_mtok", {})
+
+
+def load_all(only=None, practice=True):
+    out = []
+    for f in P.all_job_files():
+        jid = f"{f.parents[3].name}/{f.parents[1].name}"
+        if only and jid != only:
+            continue
+        try:
+            job = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if not practice and job.get("practice"):
+            continue
+        summary = I.summarize(job, f.parent)
+        summary["escapes"] = E.escapes_of(job, f.parent)
+        summary["escape_summary"] = E.summarize(summary["escapes"])
+        out.append(summary)
+    return out
+
+
+def report(summaries):
+    """ダッシュボードと CLI が共有する形。"""
+    totals = {s: {"light": 0, "heavy": 0, "wait_sec": 0, "auto_rework": 0} for s in I.STAGES}
+    for s in summaries:
+        for stage, c in s["by_stage"].items():
+            for k in totals.setdefault(stage, {"light": 0, "heavy": 0, "wait_sec": 0, "auto_rework": 0}):
+                totals[stage][k] += c.get(k, 0)
+    return {
+        "stages": [{"id": s, "label": I.STAGE_LABELS[s]} for s in I.STAGES],
+        "kinds": I.KIND_LABELS,
+        "jobs": summaries, "stage_totals": totals,
+        "findings": I.findings(summaries) + E.findings([(s["id"], s.get("escapes", [])) for s in summaries]),
+    }
+
+
+def job_files(only=None, practice=True):
+    out = []
+    for f in P.all_job_files():
+        jid = f"{f.parents[3].name}/{f.parents[1].name}"
+        if only and jid != only:
+            continue
+        try:
+            job = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if not practice and job.get("practice"):
+            continue
+        out.append((f.parent, job))
+    return out
+
+
+def cost_report(only=None, practice=True):
+    """ステップ（工程）・エージェント・モデル・job ごとのコスト。ダッシュボードの /api/costs と同じ形。"""
+    pairs = job_files(only, practice)
+    msgs = C.messages_all([jd for jd, _ in pairs], PRICES)
+    stages = {s: C.empty() for s in I.STAGES}
+    by_agent, by_model, by_kind = {}, {}, {}
+    first, rework = C.empty(), C.empty()
+    stage_pass = {}
+    jobs = []
+    for jd, job in pairs:
+        ms = msgs[str(jd)]
+        tl = T.timeline(job, jd, PRICES, ms)
+        j_stage, j_first, j_rework, j_pass, j_sec, j_agent = {}, C.empty(), C.empty(), {}, {}, {}
+        for st in tl["steps"]:
+            if st["start"] and st.get("end"):
+                j_sec[st["stage"]] = j_sec.get(st["stage"], 0) + I.seconds(st["start"], st["end"])
+            C.merge(stages.setdefault(st["stage"], C.empty()), st["cost"])
+            C.merge(j_stage.setdefault(st["stage"], C.empty()), st["cost"])
+            C.merge(j_first if st["pass"] == 1 else j_rework, st["cost"])
+            for split in (stage_pass.setdefault(st["stage"], {"first": C.empty(), "rework": C.empty()}),
+                          j_pass.setdefault(st["stage"], {"first": C.empty(), "rework": C.empty()})):
+                C.merge(split["first" if st["pass"] == 1 else "rework"], st["cost"])
+        if tl["cost"]["prior"]["messages"]:
+            C.merge(stages.setdefault("prior", C.empty()), tl["cost"]["prior"])
+            C.merge(j_stage.setdefault("prior", C.empty()), tl["cost"]["prior"])
+        for m in ms:
+            C.add(j_agent.setdefault(m["agent"], C.empty()), m)
+            C.add(by_agent.setdefault(m["agent"], C.empty()), m)
+            C.add(by_model.setdefault(m["model"] or "?", C.empty()), m)
+        C.merge(first, j_first)
+        C.merge(rework, j_rework)
+        total = tl["cost"]["total"]
+        kind = job.get("kind") or "feature"
+        k = by_kind.setdefault(kind, {"jobs": 0, **C.empty()})
+        k["jobs"] += 1
+        C.merge(k, total)
+        jobs.append({"id": job["id"], "practice": bool(job.get("practice")), "stage": job.get("stage"), "kind": kind,
+                     "risk": job.get("risk"), "tasks": len(job.get("tasks") or {}), "created": job.get("created"), "ended": job.get("ended"), "total": total, "by_stage": j_stage,
+                     "by_stage_pass": j_pass, "by_agent": j_agent, "stage_sec": j_sec,
+                     "first_pass": j_first, "rework": j_rework, "passes": max((st["pass"] for st in tl["steps"]), default=1),
+                     "steps": len(tl["steps"])})
+    for acc in [*stages.values(), *by_agent.values(), *by_model.values(), first, rework, *by_kind.values()]:
+        acc["cache_hit"] = C.cache_hit(acc)
+    return {"stages": [{"id": s, "label": T.LABELS.get(s, s)} for s in stages], "by_stage": stages, "by_stage_pass": stage_pass,
+            "by_agent": by_agent, "by_model": by_model, "by_kind": by_kind, "first_pass": first, "rework": rework,
+            "jobs": sorted(jobs, key=lambda j: str(j["created"]), reverse=True), "spread": C.groups(jobs),
+            "note": "API 相当の目安（factory/config.json の価格表）。オーケストレーターを含む。同じフォルダで作り直す前の試行は prior"}
+
+
+def models_of(c):
+    """集計のモデルを、コストの多い順に「opus-5-5 $1.23」の形で。"""
+    return " · ".join(f"{m.removeprefix('claude-')} {money(v['usd'])}"
+                      for m, v in sorted(c.get("models", {}).items(), key=lambda x: -x[1]["usd"]))
+
+
+def money(v):
+    return f"${v:,.2f}"
+
+
+def mtok(n):
+    return f"{n / 1_000_000:.1f}M" if n >= 100_000 else f"{n / 1000:.0f}k"
+
+
+def print_costs(rep):
+    total = sum(v["usd"] for v in rep["by_stage"].values()) or 1
+    print("工程ごと（ステップの時刻でメッセージを振り分けた）")
+    rows = [["工程", "コスト", "割合", "出力", "入力", "キャッシュ書込", "キャッシュ読込", "キャッシュ率", "モデル"]]
+    for st in rep["stages"]:
+        c = rep["by_stage"][st["id"]]
+        if not c["messages"]:
+            continue
+        rows.append([st["label"], money(c["usd"]), f"{c['usd'] / total:.0%}", mtok(c["output"]), mtok(c["input"]),
+                     mtok(c["cache_write"]), mtok(c["cache_read"]), f"{c['cache_hit']:.0%}" if c["cache_hit"] is not None else "-",
+                     models_of(c)])
+    table(rows)
+    print("\nエージェントごと")
+    table([["エージェント", "コスト", "メッセージ", "出力", "キャッシュ率", "モデル"]]
+          + [[a, money(c["usd"]), c["messages"], mtok(c["output"]), f"{c['cache_hit']:.0%}" if c["cache_hit"] is not None else "-",
+              models_of(c)]
+             for a, c in sorted(rep["by_agent"].items(), key=lambda x: -x[1]["usd"])])
+    print("\nモデルごと")
+    table([["モデル", "コスト", "メッセージ"]] + [[m, money(c["usd"]), c["messages"]]
+                                              for m, c in sorted(rep["by_model"].items(), key=lambda x: -x[1]["usd"])])
+    f, r = rep["first_pass"]["usd"], rep["rework"]["usd"]
+    print(f"\n初回（最初の実装〜承認）{money(f)} / 作り直し {money(r)}（作り直しの割合 {r / (f + r):.0%}）" if f + r else "")
+    print("\njob ごと")
+    table([["job", "合計", "作り直し", "周", "種別", "リスク", "タスク", "状態"]]
+          + [[j["id"] + ("（練習）" if j["practice"] else ""), money(j["total"]["usd"]), money(j["rework"]["usd"]), j["passes"], j["kind"],
+              j.get("risk") or "-", j.get("tasks", 0), j.get("stage") or "-"]
+             for j in rep["jobs"]])
+    print_spread(rep["spread"])
+    print(f"\n{rep['note']}")
+
+
+def print_spread(sp):
+    """種別 × リスクごとの件数・中央値・幅。比べる前のノイズの幅として読む。"""
+    sk = sp["skipped"]
+    print(f"\n条件ごと（done の job だけ。途中 {sk['running']} 件・取り下げ {sk['abandoned']} 件・練習 {sk['practice']} 件は外した）")
+    if not sp["groups"]:
+        print("done の job が無い。比べられない")
+        return
+    rows = [["種別", "リスク", "件数", "中央値", "幅", "タスク数", "注意"]]
+    for g in sp["groups"]:
+        notes = []
+        if g["few"]:
+            notes.append(f"{sp['few_jobs']} 件未満: 差を言わない（速報）")
+        if g["unknown_prices"]:
+            notes.append(f"価格表に無いモデル {g['unknown_prices']} 件（金額が小さく出る）")
+        rows.append([g["kind"], g["risk"], g["n"], money(g["median"]), f"{money(g['min'])}〜{money(g['max'])}",
+                     "・".join(str(t) for t in g["tasks"]), " / ".join(notes) or "-"])
+    table(rows)
+
+
+def table(rows):
+    widths = [max(len(str(r[i])) for r in rows) for i in range(len(rows[0]))]
+    for r in rows:
+        print("  ".join(str(c).ljust(w) for c, w in zip(r, widths)))
+
+
+def hours(sec):
+    return f"{sec / 3600:.1f}h" if sec else "-"
+
+
+def print_table(rep):
+    head = ["job"] + [st["label"] for st in rep["stages"]] + ["人待ち", "自律"]
+    rows = []
+    for j in rep["jobs"]:
+        cells = []
+        for st in rep["stages"]:
+            c = j["by_stage"][st["id"]]
+            cells.append(f"{c['heavy']}/{c['light']}" if c["heavy"] or c["light"] else "·")
+        a = j["totals"]["autonomy"]
+        rows.append([j["id"] + ("（練習）" if j["practice"] else "")] + cells
+                    + [hours(j["totals"]["wait_sec"]), f"{a:.0%}" if a is not None else "-"])
+    t = rep["stage_totals"]
+    rows.append(["合計"] + [f"{t[st['id']]['heavy']}/{t[st['id']]['light']}" for st in rep["stages"]] + ["", ""])
+    widths = [max(len(str(r[i])) for r in [head] + rows) for i in range(len(head))]
+    for r in [head] + rows:
+        print("  ".join(str(c).ljust(w) for c, w in zip(r, widths)))
+    done = sum(1 for j in rep["jobs"] if j.get("stage") == "done")
+    abandoned = sum(1 for j in rep["jobs"] if j.get("stage") == "abandoned")
+    note = f"。done が {C.FEW_JOBS} 件未満なので傾向を言わない" if done < C.FEW_JOBS else ""
+    print(f"\njob {len(rep['jobs'])} 件（done {done} 件・取り下げ {abandoned} 件・途中 {len(rep['jobs']) - done - abandoned} 件。"
+          f"途中の job の · はまだ数えていない）{note}")
+    print("セルは 重い/軽い（重い = 作り直しを伴う介入: 答えで作り直し・止まりを動かした・PR レビューで差し戻し。軽い = 仮決定どおりの確認）")
+
+
+def print_findings(found):
+    if not found:
+        print("改善の種は無い")
+        return
+    for f in found:
+        print(f"[{f['fp']}] {f['title']}\n  方向: {f['hint']}")
+        for e in f["evidence"][:5]:
+            print(f"  - {e['job']} {e['at']}: {e['text'][:120]}")
+        print()
+
+
+def previous_month(today=None):
+    from datetime import date
+    today = today or date.today()
+    return f"{today.year - (today.month == 1)}-{(today.month - 2) % 12 + 1:02d}"
+
+
+def print_effort(rep):
+    print(f"{rep['month']} の工数割合の下書き（job の工程にいた時間。要件定義・設計は入らない。割合は本人が直して経理のシートへ）")
+    if not rep["rows"]:
+        print("この月に工程にいた job は無い")
+        return
+    rows = [["要件", "割合", "時間", "資産の判断", "job"]]
+    for r in rep["rows"]:
+        rows.append([r["requirement"], f"{r['share'] * 100:.0f}%", hours(r["sec"]), r["asset"] or "—", f"{len(r['jobs'])} 件"])
+    table(rows)
+    print("（job の一覧は --json。要件なしは、要件のチケットの記録（job requirement・ticket-tree の implements）が無い job）")
+
+
+def main(argv):
+    as_json = "--json" in argv
+    practice = "--no-practice" not in argv
+    only = argv[argv.index("--job") + 1] if "--job" in argv else None
+    if argv[:1] == ["escapes"]:
+        jobs = [s for s in load_all(only, practice) if s["escapes"]]
+        if as_json:
+            print(json.dumps([{"id": s["id"], "summary": s["escape_summary"], "escapes": s["escapes"]} for s in jobs],
+                             ensure_ascii=False, indent=2))
+            return
+        for s in jobs:
+            print(f"{s['id']}: すり抜け {s['escape_summary']['escaped']} / 人の指摘 {s['escape_summary']['total']}")
+            for e in s["escapes"]:
+                print(f"  {'拾えた' if e['caught'] else 'すり抜け'} [{e['tag']}] {e['path']}: {e['text'][:80]}")
+        return
+    if argv[:1] == ["effort"]:
+        rest = [a for a in argv[1:] if a != "--json"]
+        month = rest[0] if rest else previous_month()
+        try:
+            EF.month_range(month)
+        except ValueError:
+            print(f"insights effort: 月は YYYY-MM で書く: {month!r}", file=sys.stderr)
+            sys.exit(2)
+        rep = EF.month_effort([job for _, job in job_files(None, False)], month)
+        if as_json:
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+        else:
+            print_effort(rep)
+        return
+    if argv[:1] == ["costs"]:
+        rep = cost_report(only, practice)
+        if as_json:
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+        else:
+            print_costs(rep)
+        return
+    rep = report(load_all(only, practice))
+    if argv[:1] == ["findings"]:
+        if as_json:
+            print(json.dumps(rep["findings"], ensure_ascii=False, indent=2))
+        else:
+            print_findings(rep["findings"])
+        return
+    if as_json:
+        print(json.dumps(rep, ensure_ascii=False, indent=2))
+    else:
+        print_table(rep)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

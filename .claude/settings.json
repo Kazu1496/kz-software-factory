@@ -1,1 +1,137 @@
-{"permissions":{"deny":["Agent","Task"]}}
+{
+  "permissions": {
+    "deny": [
+      "mcp__atlassian__createConfluencePage",
+      "mcp__atlassian__updateConfluencePage",
+      "mcp__atlassian__createConfluenceFooterComment",
+      "mcp__atlassian__createConfluenceInlineComment",
+      "Bash(git worktree add:*)",
+      "Bash(git worktree remove:*)",
+      "Bash(git worktree move:*)",
+      "Bash(git worktree prune:*)",
+      "Bash(git worktree lock:*)",
+      "Bash(git worktree unlock:*)"
+    ],
+    "allow": [
+      "Bash(git wt:*)",
+      "Bash(git worktree list:*)",
+      "Bash(ls:*)",
+      "Bash(cat:*)",
+      "Bash(pwd)",
+      "Bash(tree:*)",
+      "Bash(find:*)",
+      "Bash(rg:*)",
+      "Bash(grep:*)",
+      "Bash(wc:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(file:*)",
+      "Bash(stat:*)",
+      "Bash(git status)",
+      "Bash(git status:*)",
+      "Bash(git log:*)",
+      "Bash(git diff:*)",
+      "Bash(git show:*)",
+      "Bash(git branch:*)",
+      "Bash(git blame:*)",
+      "Bash(git ls-files:*)",
+      "Bash(git remote:*)",
+      "Bash(git config --get:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(git pull)",
+      "Bash(git pull --rebase)",
+      "Bash(git fetch:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr diff:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh issue view:*)",
+      "Bash(gh issue list:*)",
+      "Bash(gh repo view:*)",
+      "Bash(gh api:*)",
+      "Bash(uv run python manage.py check)",
+      "Bash(uv run python manage.py check:*)",
+      "Bash(uv run python manage.py showmigrations:*)",
+      "Bash(uv run python manage.py dbshell:*)",
+      "Bash(uv run python -m pytest --collect-only:*)",
+      "Bash(npm list:*)",
+      "Bash(npm run lint:*)",
+      "Bash(npm run typecheck:*)",
+      "Bash(npm view:*)",
+      "Bash(node --version)",
+      "Bash(python --version)",
+      "Bash(uv --version)",
+      "Bash(scripts/harness/verify-handoff.sh:*)",
+      "Bash(scripts/harness/gate.sh:*)",
+      "Bash(scripts/harness/open-questions.sh:*)",
+      "Bash(scripts/harness/trace-ac.py:*)",
+      "Bash(gh run view:*)",
+      "Bash(gh run list:*)",
+      "Bash(scripts/harness/spec-sync.py:*)",
+      "Bash(scripts/harness/premise-check.py:*)",
+      "Bash(scripts/harness/taken-ids.sh:*)",
+      "Bash(scripts/dev/wt.sh status)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/learning-gate.py",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "mcp__.*__(updateConfluenceContent|editJiraIssue)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/fresh-read-gate.py",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/commit-guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/commit-guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'Resume by reading the project instructions and current job state. Use the user’s language.'",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,66 @@
+# factory の変更を含む PR ごとに、factory のテスト（factory/tests/run.sh）を流す。
+# テストが手元の道具（git wt など）に頼っていると、ランナーで落ちてマージ前に分かる。
+# factory-improve.yml（auto-pr の改善 PR）も同じテストを流すので、道具の入れ方は .github/actions/setup-git-wt にそろえる。
+#
+# test は master のブランチ保護の必須チェック。on.pull_request.paths で絞ると、対象外の PR（notes/ だけ等）
+# では test が来ずにマージできないので、ワークフローは全 PR で起動し、対象のパスが変わっていなければテストを飛ばして成功で終える。
+name: factory-tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: factory-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2  # PR のマージコミットと、その 1 つ目の親（base）を比べる
+
+      - name: テストの対象が変わったかを調べる
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -Eq '^(factory/|scripts/harness/|scripts/dev/factory-wsl\.ps1$|setup\.sh$|AGENTS\.md$|products/|rules/|\.agents/skills/|\.claude/(skills|agents)/|\.github/workflows/factory-[^/]*\.yml$|\.github/actions/)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "テストの対象（factory/・scripts/harness/・products/・rules/・.claude/ の skill とエージェント定義・factory の workflow・actions）の変更が無いので、テストを飛ばす"
+          fi
+
+      - uses: ./.github/actions/setup-git-wt
+        if: steps.changes.outputs.run == 'true'
+
+      - name: factory のテストを流す
+        if: steps.changes.outputs.run == 'true'
+        run: factory/tests/run.sh
+
+  codex-adapter:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Codex adapter contracts (no API calls)
+        run: python -m unittest factory.tests.test_codex_agent factory.tests.test_model_routing

@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""判断の記録（decisions.tsv）に 1 行を足す。builder・approver が使う。
+
+長い・無人の作業で、あとから人が「何を・なぜ決めたか」を辿れるように、判断ごとに 1 行を追記だけで残す。
+書式は TSV（時刻・工程・決めたこと・なぜ・証拠・結果）。証拠は文章でなく、辿れるポインタ
+（コミット・`パス:行`・job フォルダの成果物のパス）。
+
+使い方:
+  factory/bin/decide <decisions.tsv のパス> <工程> <決めたこと> <なぜ> <証拠> <結果>
+
+  - 時刻（UTC）はこのコマンドが付ける。ファイルが無い・空なら、先に見出しの行を書く
+  - セルのタブ・改行は空白にする（1 行 1 判断を保つ）。`=` `+` `-` `@` で始まるセルは先頭に `'` を付ける
+    （表計算ソフトで開いたときに式として動かさない）
+  - 空のセルは受け付けない（結果がまだ無いなら `open`）
+  - 追記だけ。間違えた行は消さずに、それを上書きする行を足す。既存のファイルの 1 行目が見出しでなければ拒否する
+    （Write で上書きされた合図）
+
+終了コード: 0 = 足した / 1 = 拒否（理由を stderr に出す）/ 2 = 使い方の誤り
+"""
+
+import fcntl
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+NAME = "decisions.tsv"
+COLUMNS = ["ts", "phase", "decision", "why", "evidence", "result"]
+HEADER = "\t".join(COLUMNS)
+USAGE = "使い方: factory/bin/decide <decisions.tsv のパス> <工程> <決めたこと> <なぜ> <証拠> <結果>"
+
+
+def clean(value):
+    v = " ".join(value.replace("\t", " ").replace("\r", " ").replace("\n", " ").split())
+    return "'" + v if v[:1] in ("=", "+", "-", "@") else v
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def main(argv):
+    if len(argv) != 6:
+        print(USAGE, file=sys.stderr)
+        return 2
+    path = Path(argv[0])
+    if path.name != NAME:
+        print(f"書き先のファイル名は {NAME}: {path}", file=sys.stderr)
+        return 2
+    cells = [clean(a) for a in argv[1:]]
+    empty = [COLUMNS[i + 1] for i, c in enumerate(cells) if not c]
+    if empty:
+        print(f"空のセルがある: {', '.join(empty)}（結果がまだ無いなら open）", file=sys.stderr)
+        return 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+", encoding="utf-8") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)  # 同じファイルに 2 つが同時に書いても行が混ざらない
+        f.seek(0)
+        first = f.readline().rstrip("\n")
+        if first and first != HEADER:
+            print(f"{path} の 1 行目が見出しでない（追記だけのファイルが書き換えられている）", file=sys.stderr)
+            return 1
+        f.seek(0, 2)
+        if not first:
+            f.write(HEADER + "\n")
+        f.write("\t".join([now()] + cells) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

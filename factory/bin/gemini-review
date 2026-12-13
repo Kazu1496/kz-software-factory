@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""レビュアーを Gemini で動かす（job next の `review <kind> gemini:<モデル>` の行）。中身は factory/lib/gemini_review.py。
+
+使い方:
+  factory/bin/gemini-review <job> <kind> gemini:<モデル>
+
+  オーケストレーターが `factory/bin/job started <job> review-<kind>` のあとに、run_in_background で流す。
+  通れば review/round-N/review-<kind>.md を書き、その 1 行目を出して 0 で終わる。
+  Gemini に届かない・返事が書式に合わないときは何も書かず、最後の行に `fallback <モデル>` を出して 3 で終わる。
+  Gemini の制限（429・RESOURCE_EXHAUSTED）に当たったときは、config の gemini.on_limit のそのレビュアーのモデル（無ければ opus）に切り替え、
+  制限が解けるまで（返事の retryDelay・Retry-After、無ければ 1 時間）は Gemini を呼ばずに同じく fallback を出す。
+  制限の記録は ~/.cache/factory/gemini-limited.json（FACTORY_GEMINI_STATE で差し替える）。
+  オーケストレーターはその行のモデルで、Claude のレビュアー factory-review-<kind> を起動する（job brief はそのまま）。
+
+鍵は環境変数 GEMINI_API_KEY（無ければ GOOGLE_API_KEY）。送り先は config.json の gemini.endpoint（既定は Gemini API。テストは FACTORY_GEMINI_ENDPOINT で差し替える）。
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+FACTORY = Path(__file__).resolve().parents[1]
+WORKSPACE = FACTORY.parent
+sys.path.insert(0, str(FACTORY / "lib"))
+import gemini_review as G  # noqa: E402
+
+FALLBACK_EXIT = 3
+
+
+def fallback_model(kind):
+    """Gemini で書けなかったときの Claude のモデル。config の gemini.fallback、無ければエージェント定義の model。"""
+    cfg = json.loads(Path(os.environ.get("FACTORY_CONFIG") or FACTORY / "config.json").read_text()).get("gemini", {})
+    if (cfg.get("fallback") or {}).get(kind):
+        return cfg["fallback"][kind]
+    text = (WORKSPACE / ".claude" / "agents" / f"factory-review-{kind}.md").read_text()
+    m = re.search(r"^model: (\S+)", text, re.M)
+    return m.group(1) if m else "sonnet"
+
+
+def on_limit_model(cfg, kind):
+    """Gemini の制限に当たったときの Claude のモデル。config の gemini.on_limit はレビュアーごと、無ければ opus。"""
+    return (cfg.get("on_limit") or {}).get(kind) or "opus"
+
+
+def main(argv):
+    if len(argv) != 3 or not G.model_of(argv[2]):
+        print(__doc__, file=sys.stderr)
+        return 2
+    job_id, kind, value = argv
+    model = G.model_of(value)
+    cfg = json.loads(Path(os.environ.get("FACTORY_CONFIG") or FACTORY / "config.json").read_text()).get("gemini", {})
+    try:
+        if kind not in G.KINDS:
+            raise G.ReviewError(f"{kind} は Gemini では動かさない（{', '.join(G.KINDS)} だけ）")
+        until = G.limited_until(G.state_path())
+        if until:
+            raise G.LimitError(f"Gemini は制限中（{G._iso(until)} まで）。呼ばずに切り替える")
+        key = G.env_key()
+        if not key:
+            raise G.ReviewError("GEMINI_API_KEY（か GOOGLE_API_KEY）が無い")
+        r = subprocess.run([sys.executable, str(FACTORY / "bin" / "job"), "brief", job_id, "review", kind],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise G.ReviewError(f"job brief が断った: {r.stderr.strip()[:300]}")
+        m = re.search(r"Job folder: (\S+?)/\.", r.stdout)
+        if not m:
+            raise G.ReviewError("brief に Job folder が無い")
+        path = G.run(Path(m.group(1)), kind, model, r.stdout, WORKSPACE, key,
+                  os.environ.get("FACTORY_GEMINI_ENDPOINT") or cfg.get("endpoint"))
+    except G.LimitError as e:
+        if not G.limited_until(G.state_path()):
+            G.remember_limit(G.state_path(), e.retry_after, str(e))
+        print(f"gemini-review: {e}", file=sys.stderr)
+        print(f"fallback {on_limit_model(cfg, kind)}")
+        return FALLBACK_EXIT
+    except G.ReviewError as e:
+        print(f"gemini-review: {e}", file=sys.stderr)
+        print(f"fallback {fallback_model(kind)}")
+        return FALLBACK_EXIT
+    print(G.first_line(path))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

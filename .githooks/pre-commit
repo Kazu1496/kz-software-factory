@@ -1,0 +1,17 @@
+#!/bin/sh
+# gitleaks でステージ済み差分の secret / PII をチェックし、検出時はコミットを拒否する
+# ルールはリポジトリルートの .gitleaks.toml（誤検知は rules.allowlist に追加）
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "[pre-commit] gitleaks が見つかりません。brew install gitleaks を実行してください。" >&2
+  exit 1
+fi
+
+gitleaks git --pre-commit --staged --redact --no-banner
+status=$?
+if [ $status -ne 0 ]; then
+  echo "" >&2
+  echo "[pre-commit] secret / PII を検出したためコミットを中止しました。" >&2
+  echo "  誤検知の場合は .gitleaks.toml の rules.allowlist に追加してください。" >&2
+fi
+exit $status

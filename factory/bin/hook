@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""builder の PostToolUse hook。問いを起票し、届いた答えを builder に渡す。
+
+builder のエージェント定義の frontmatter から、Bash・Edit・Write のたびに呼ばれる。factory の外で動いているときは
+何もしない。どの job・タスクかは、ツールの入力に出てくる worktree か job フォルダのパスで割り出す
+（トランスクリプトの書式に頼らない）。
+
+  - questions/new-*.md を Write したら `job ask` で Q-<n> として起票し、ID を伝える
+  - そのタスクがまだ見ていない答えがあれば `job inbox` で渡す
+
+何があっても builder を止めない（常に終了コード 0）。渡すものは hookSpecificOutput.additionalContext で返す。
+"""
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+WORKSPACE = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(WORKSPACE / "factory" / "lib"))
+import product as P  # noqa: E402
+
+JOB = WORKSPACE / "factory" / "bin" / "job"
+
+
+def target_paths(tool_name, tool_input):
+    """ツールが作業している場所。Edit・Write・Read は file_path、Bash は先頭の `cd <path>` と `git -C <path>`。
+    中身（Write の content・Edit の文字列・コマンドの引数）に出てくるパスは見ない（別タスクのパスの誤検知を避ける）。"""
+    if tool_name in ("Edit", "Write", "Read", "MultiEdit"):
+        return [tool_input.get("file_path", "")]
+    if tool_name != "Bash":
+        return []
+    try:
+        words = shlex.split(tool_input.get("command", ""))
+    except ValueError:
+        return []
+    out = []
+    if len(words) >= 2 and words[0] == "cd":
+        out.append(words[1])
+    for i, w in enumerate(words[:-1]):
+        if w == "-C" and i > 0 and words[i - 1] == "git":
+            out.append(words[i + 1])
+    return out
+
+
+def under(path, root):
+    root = root.rstrip("/")
+    return path == root or path.startswith(root + "/")
+
+
+def find_task(paths):
+    """場所が、どの job のどのタスクの worktree・タスクのフォルダか。job フォルダの questions/ なら (job, None)。"""
+    best = None
+    try:
+        jpaths = P.all_job_files()
+    except P.ProductError:
+        return None
+    for jpath in jpaths:
+        job = json.loads(jpath.read_text())
+        if job.get("stage") == "done":
+            continue
+        jd = str(jpath.parent)
+        for tid, t in job["tasks"].items():
+            for root in filter(None, [t.get("worktree"), f"{jd}/tasks/{tid}"]):
+                for p in paths:
+                    if under(p, root) and (best is None or len(root) > best[2]):
+                        best = (job["id"], tid, len(root))
+        if best is None and any(under(p, f"{jd}/questions") for p in paths):
+            best = (job["id"], None, 0)
+    return best
+
+
+def job_cmd(*args):
+    # ロックが取れなければ待たずに抜ける（builder を止めない。取りこぼした答えは次のツールか gate の拒否で渡る）
+    env = {**os.environ, "FACTORY_NO_WAIT": "1"}
+    res = subprocess.run([sys.executable, JOB, *args], capture_output=True, text=True, env=env)
+    out = (res.stdout + res.stderr).strip()
+    if "使用中" in out:
+        return ""
+    return out
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+    except Exception:
+        return
+    tool_input = event.get("tool_input") or {}
+    hit = find_task([p for p in target_paths(event.get("tool_name"), tool_input) if p])
+    if not hit:
+        return
+    job_id, tid, _ = hit
+    messages = []
+    file_path = tool_input.get("file_path", "")
+    if event.get("tool_name") == "Write" and "/questions/new-" in file_path:
+        if tid is None:
+            # job フォルダのパスしか出てこないので、問いの TASK: から割り出す
+            for line in (tool_input.get("content") or "").splitlines()[:6]:
+                if line.startswith("TASK:"):
+                    tid = line.split(":", 1)[1].strip()
+        messages.append(job_cmd("ask", job_id, file_path))
+    if tid:
+        inbox = job_cmd("inbox", job_id, tid)
+        if inbox:
+            messages.append(inbox)
+    if messages:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                                 "additionalContext": "\n\n".join(messages)}},
+                         ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:  # builder を止めない
+        print(f"factory hook: {e}", file=sys.stderr)
+    sys.exit(0)

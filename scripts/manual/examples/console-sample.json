@@ -1,0 +1,9 @@
+{
+  "title": "TODO一覧の操作手順（架空の例）",
+  "description": "サンプルアプリの一覧からヘルプへ移る。セレクターは利用先に合わせて変更する。",
+  "baseUrl": "http://localhost:14201",
+  "steps": [
+    { "caption": "TODO一覧を開く", "goto": "/tasks", "expect": "text=TODO一覧" },
+    { "caption": "使い方を開く", "click": "text=使い方", "expectUrl": "/help" }
+  ]
+}

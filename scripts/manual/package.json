@@ -1,0 +1,9 @@
+{
+  "name": "prototype-manual",
+  "private": true,
+  "type": "module",
+  "description": "プロトタイプの操作マニュアルを手順書（JSON）から作る。ブラウザはインストール済みの Google Chrome を使う",
+  "dependencies": {
+    "playwright-core": "1.48.2"
+  }
+}

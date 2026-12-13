@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""factory のオーケストレーターの機械的な手順を、まとめて進める。
+
+  factory/bin/auto <job>
+
+`job next` の行のうち、判断の要らないもの（タスクの gate とその結果での遷移、統合の gate、
+理由の要らない advance、env down）をここで実行し、`job next` を出し直す。エージェントを起動する行・
+待つ行・人に上げる行が残ったら止まり、その行をそのまま出す（オーケストレーターはそれだけを実行する）。
+タスクの gate が FAIL なら `task <task> build` まで進め、`resume <task>` の行を足して止まる（builder の再開は
+オーケストレーターがする）。
+
+オーケストレーターが 1 行ごとに `job next` を打って結果を読むと、そのたびに 10 万トークン超の文脈を読み直す。
+機械的な行をここでまとめると、オーケストレーターの往復が減る（コストと待ち時間）。
+"""
+import subprocess
+import sys
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parent
+AUTO_ADVANCE = {"integrating", "reviewing", "approving", "human-review", "building"}
+MAX_STEPS = 40
+
+
+def run(args, **kw):
+    return subprocess.run([str(BIN / args[0]), *args[1:]], capture_output=True, text=True, **kw)
+
+
+def next_lines(job):
+    r = run(["job", "next", job])
+    if r.returncode != 0:
+        sys.stdout.write(r.stdout)
+        sys.stderr.write(r.stderr)
+        sys.exit(r.returncode)
+    return [ln for ln in r.stdout.splitlines() if ln.strip()]
+
+
+def verb(line):
+    return line.split("#", 1)[0].split()
+
+
+def step(job, line, done):
+    """1 行を実行できれば (True, 追加で出す行)。オーケストレーターに任せる行なら (False, None)。"""
+    w = verb(line)
+    if not w:
+        return False, None
+    if w[0] == "gate" and len(w) == 2 and w[1] != "integration":
+        tid = w[1]
+        g = run(["gate", job, tid])
+        done.append(f"gate {tid}: {'PASS' if g.returncode == 0 else 'FAIL' if g.returncode == 1 else 'ERROR'}")
+        if g.returncode == 0:
+            t = run(["job", "task", job, tid, "done"])
+            if t.returncode != 0:
+                return True, [f"# task {tid} done が拒否された: {t.stderr.strip()}"]
+            return True, None
+        if g.returncode == 1:
+            t = run(["job", "task", job, tid, "build"])
+            if t.returncode != 0:
+                return True, [f"block {tid}  # gate FAIL で task build が拒否された（周回の上限など）: {t.stderr.strip()}"]
+            return True, [f"resume {tid}  # gate FAIL。builder を再開し、tasks/{tid}/round-<N-1>/checks.md と checks.log を読んで直させる"]
+        return True, [f"advance needs-human  # gate が終了コード 2（使い方・状態の誤り）: {(g.stdout + g.stderr).strip()[-400:]}"]
+    if w[0] == "gate" and w[1:] == ["integration"]:
+        g = run(["gate", job, "--integration"])
+        done.append(f"gate integration: {'PASS' if g.returncode == 0 else 'FAIL' if g.returncode == 1 else 'ERROR'}")
+        if g.returncode == 2:
+            return True, [f"advance needs-human  # 統合の gate が終了コード 2: {(g.stdout + g.stderr).strip()[-400:]}"]
+        return True, None
+    if w[0] == "advance" and len(w) == 2 and w[1] in AUTO_ADVANCE:
+        a = run(["job", "advance", job, w[1]])
+        done.append(f"advance {w[1]}: {'OK' if a.returncode == 0 else 'refused'}")
+        if a.returncode != 0:
+            return True, [f"# advance {w[1]} が拒否された: {a.stderr.strip()}"]
+        return True, None
+    if w[:2] == ["env", "down"]:
+        e = run(["job", "env", job, "down"])
+        done.append(f"env down: {'OK' if e.returncode == 0 else 'refused'}")
+        return True, None if e.returncode == 0 else [f"# env down が拒否された: {e.stderr.strip()}"]
+    return False, None
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    job = sys.argv[1]
+    done, extra = [], []
+    for _ in range(MAX_STEPS):
+        lines = next_lines(job)
+        progressed = False
+        for line in lines:
+            ok, more = step(job, line, done)
+            if ok:
+                progressed = True
+                if more:
+                    extra += more
+                break  # 状態が変わったので job next を出し直す
+        if not progressed or extra:
+            break
+    if done:
+        print("# 実行した: " + " / ".join(done))
+    for ln in extra:
+        print(ln)
+    for ln in next_lines(job):
+        print(ln)
+
+
+if __name__ == "__main__":
+    main()

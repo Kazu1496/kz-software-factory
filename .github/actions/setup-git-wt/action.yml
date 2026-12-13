@@ -1,0 +1,25 @@
+# factory のテストが worktree を切るのに使う git wt（k1LoW/git-wt）を、手元と同じ版で入れる。
+# リリースの tar.gz を checksums.txt で確かめてから /usr/local/bin に置く（Linux のランナー用）。
+name: setup-git-wt
+description: git wt（k1LoW/git-wt）を入れる
+inputs:
+  version:
+    description: git-wt の版（手元の `git wt --version` にそろえる）
+    default: 0.30.0
+runs:
+  using: composite
+  steps:
+    - name: git-wt を入れる
+      shell: bash
+      env:
+        GIT_WT_VERSION: ${{ inputs.version }}
+      run: |
+        base="https://github.com/k1LoW/git-wt/releases/download/v${GIT_WT_VERSION}"
+        tarball="git-wt_v${GIT_WT_VERSION}_linux_amd64.tar.gz"
+        cd "$RUNNER_TEMP"
+        curl -fsSLO "$base/$tarball"
+        curl -fsSLO "$base/checksums.txt"
+        grep " ${tarball}\$" checksums.txt | sha256sum -c -
+        tar -xzf "$tarball" git-wt
+        sudo install -m 0755 git-wt /usr/local/bin/git-wt
+        git wt --version

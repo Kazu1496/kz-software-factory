@@ -1,8 +1,79 @@
 ---
 name: factory-design
-description: Generic factory-design workflow for development tasks.
+description: 設計セッション（人と対話）の手順。タスクの種別（feature / bugfix / refactor。--kind で受け取る）ごとに、plan の節と factory がかける検証の手間が変わる。要件定義（PRD・SRS のドラフト → プロトタイプ → ステークホルダーの確認）から、work に分けて plan（受け入れ条件・API 項目・タスク分割）を書き、設計ゲートを通して factory に job を渡し、実装中の問いに答え、PR のあと（テストチケット・E2E シナリオ・振り返り）までを回す。プロダクトを問わない手順で、プロダクトの決まりは products/<名前>/ のパックから読む（登録済みは sample-product と sample-secondary。合うパックが無ければ足してから始める）。チケットを渡されたらその内容から、チケットが無く要求の文章を渡されたら、その要求の整理・調査・分析から要件定義を始める。「<チケット> を設計したい」「要件定義を始めたい」「こういう要求があるので整理したい」「factory-design で」と言われたとき、または /factory-design で呼ばれたときに使用。実装そのものは factory（別のセッションの /factory run）が行う。
 ---
 
-対象リポと変更範囲を確認し、目的・受け入れ条件・検証コマンドを計画に書く。不明点は人と合意する。計画を create に渡して固定し、合意後に実装へ進む。実在する会社の資料を配布物へコピーしない。
+# factory-design — 設計セッション
 
-Claude 側では自分で作業せず、`python factory/bin/codex-agent run factory-planner --brief <UTF-8-file>` で GPT-6 Astra に委譲する。Codex 側では GPT-6 Astra でこの役割を実行する。
+開発の回し方は **設計は人と対話、実装と受け入れはエージェントだけで自律**。このスキルは前半（人と対話する側）の手順。後半は別のセッションで `/factory run` が回す（`.claude/skills/factory/SKILL.md`）。
+
+```
+R  要件定義（要件のチケットの段階。チケットの前の要求からも始められる）
+                                     要求の整理と今の業務フロー → pdm-agent と PRD・SRS のドラフト → 自律でプロトタイプ・動画付きマニュアル・pdm-agent のレビュー
+D1 調査と work への分割              DD 直下の共通資産・spec-changes.md・works テーブル
+D2 plan                              受け入れ条件・外部前提・リスク・影響面・API 項目・タスク分割（mo で見せて合意）
+D2-P プロトタイプ                    モックの BE で動く画面と操作マニュアルで、画面と受け入れ条件を擦り合わせる（前例の無い画面は 2〜3 案を並べて選ぶ）
+D2-S ステークホルダーの確認          動画付きの簡易マニュアルでフィードバックをもらう
+D3 設計ゲート → job を渡す           factory/bin/job create（以降の実装・受け入れ・レビューは factory）
+D4 問いに答える                      factory/bin/job watch を見張り、人と決めて job answer
+D5 PR を見る                         /pr-review →（テストチケット・操作マニュアル）→ job advance done → job cleanup
+D6 PR のあと                         テストチケット・操作マニュアル（done の前）、E2E・振り返り（done のあと）
+```
+
+## 最初に読む
+
+1. **パック**: チケットの種別（TASK・REQ など）はボードで、プロダクトとは限らない。プロダクトは次の順で決める（「始め方を決める」）。パックの名前は `products/*/product.json` の `name`
+   1. 呼び出しの `--product <名前>`（例: `/factory-design TASK-1234 --product sample-secondary`）
+   2. チケットの形（`ticket.pattern`）に合うパックが 1 つだけならそれ。ただし REQ は全プロダクト共通のボードなので、チケットの「対象事業」と本文から決める
+   3. 合うパックが複数ある・チケットが無いときは、チケットの内容や要求の文章から推し、**人に確かめる**（推したまま進めない）
+
+   決めたプロダクトは DD の README に書き、work をそのパックの `design_docs` の下に置く。パックの `design/README.md` に、そのプロダクトの要件の置き場所・ブランチの決まり・プロトタイプの起動・テストチケットが書いてある。設計資料の置き場所は `ticket.design_docs`（以下 `<DD>` = `<design_docs>/<チケット>/`。チケットの前は `<design_docs>/<作業キー>/`）
+2. **共通ルール** `rules/`（`applies_to` の stage に `design` があるもの）と、パックの `rules/`。設計の段階で効くルール（既存実装にならう・取得済みのデータを先に探す・共通化は同じ処理だけ など）は plan に反映する
+3. 工程に入るときに、その工程のファイルを読む
+
+| ファイル | 中身 | 読むとき |
+|---|---|---|
+| [requirements.md](requirements.md) | R: 要件定義（要求の整理と今の業務フロー → pdm-agent との対話 → 自律でプロトタイプ・マニュアル・レビュー）、チケットが無いまま始めたとき | 要件のチケット、または要求の文章で呼ばれたとき |
+| [plan.md](plan.md) | D1〜D2-S: 調査・work の分割・plan・プロトタイプ・ステークホルダーの確認、仕様が変わったとき | work の設計に入るとき（ほぼ毎回） |
+| [templates.md](templates.md) | works テーブル・DD の構造・台帳（open-questions.md）・plan の節・spec-changes.md の書式 | 成果物を作る・直すとき |
+| [handoff.md](handoff.md) | D3〜D5: 設計ゲート・問いの見張りと答え・needs-human・PR | plan に合意が取れたら |
+| [after-pr.md](after-pr.md) | D6: テストチケット・E2E シナリオ・操作マニュアル・振り返り・work を閉じる | PR を出したあと |
+| [loops.md](loops.md) | 差し戻しのループの上限と脱出条件、loop-state.md | 同じ工程を 2 回以上回すとき |
+
+## 外せない約束
+
+1. **plan は `mo` で見せて合意を取る**（チャットに長文を貼らない）。合意の前に `scripts/harness/premise-check.py` が通っていること
+2. **設計ゲートはスクリプト**。`factory/bin/job create` が拒否したら、理由を人と直す。ゲートを迂回して実装を始めない
+3. **実装はしない**。このセッションはアプリのコードを書かない・アプリのリポにブランチを切らない（プロトタイプの使い捨ての worktree と、パックの `design/e2e.md` の E2E シナリオのリポを除く）。実装・受け入れ・レビュー・PR は factory が行う
+4. **仮決定は台帳に**。決めきれない点は open-questions.md に起票し、設計ゲートまでに `確定` / `取り下げ` にする（`仮決定` が残ると job を作れない）
+5. **仕様が変わったら spec-changes.md に 1 行**（plan.md「仕様が変わったとき」）。`spec-sync.py` が 0 になるまで「反映した」と言わない
+6. **外部への書き込みは人が頼んだものだけ**。Confluence・Jira は編集の直前に最新版を読む。Slack・メールは送らない
+
+## 始め方を決める（チケットか、要求の文章か）
+
+呼び出しの引数で決める。`--product <名前>` があれば、プロダクトはそれ（パックの名前。チケットの形に合わないパックなら、そのパックの `ticket.pattern` にその種別を足すかを人と決める）。
+
+| 引数 | 始め方 |
+|---|---|
+| 実装のチケット（パックの `ticket.pattern` に合う。SAMPLE は TASK、sample-secondary は DEMO） | チケットの内容から D1 に入る |
+| 要件のチケット（REQ。全プロダクト共通のプロダクトバックログ） | チケットの内容を要求として R0 から始める |
+| チケットの形が無い文章（要求・困りごと・やりたいこと） | **その文章を要求として R0 から始める**。チケットは要らない。作業キーを決めて成果物を置く（requirements.md「チケットが無いまま始めたとき」） |
+| 文章の中にチケットのキーがある | そのチケットを読み、文章は追加の材料として渡す |
+| 何も無い | 人に聞く（チケットか、要求の文章か） |
+
+- 実装のチケットは D1 から始めるので、要求の文章だけでは D1 に入れない。work の設計に進むのは、実装のチケットが切られてから（切るのは人が頼んだとき）
+- `--product` が無く、どのプロダクトか曖昧なら人に聞く。合うパックが無いプロダクトは、`products/README.md` に沿って `products/<名前>/` にパックを足してから始める（近いプロダクトがあれば `extends` で継承し、違うところだけ書く）。パックの作り方を人と決めるのも、この設計セッションの仕事
+
+## タスクの種別を決める
+
+`/factory-design <チケット> --kind <feature|bugfix|refactor>` で種別を受け取る。無ければチケットから推定して（SAMPLE の BUG・不具合の報告は bugfix、振る舞いを変えない整理は refactor、それ以外は feature）、**1 行で人に確かめてから**決める。種別は plan の `## 種別` に書き、設計ゲート（`job create`）で job に固定する。`/factory run` では変えない（種別で設計ゲートの必須の節が変わるため）。
+
+| 種別 | 設計の工程 | plan に要る節（書式は templates.md「種別と、種別ごとの節」） |
+|---|---|---|
+| feature | 今までどおり（R・D2-P・D2-S を含む） | 受け入れ条件・API 項目（FE があれば）ほか |
+| bugfix | R・D2-P・D2-S は飛ばす。D1 で再現と原因の見立てを確かめる | `## 不具合`（`画面で再現: はい/いいえ`）・`## 受け入れ条件`（直った状態）・`## 回帰の範囲`（E2E の行。関係するシナリオだけ） |
+| refactor | R・D2-P・D2-S は飛ばす | `## 不変条件`・`## 回帰の範囲`（守るテスト。無ければ特性テストのタスク）。受け入れ条件は要らない |
+
+**feature・bugfix の work に refactoring を入れない**（`rules/no-refactor-in-feature-bugfix.md`）。調査・分析や PR レビューで refactoring の候補が見つかったら、人に確かめてから別の work（種別 refactor）として起票する。builder の「refactor の提案」の問いも同じに扱う。
+
+種別ごとに factory がかける手間（受け入れテスト・テストの範囲・レビュー・approver・周回）は `factory/config.json` の `kinds` が決める。人に見せる plan の冒頭で、その種別で何を流して何を省くかを 1 行で伝える。

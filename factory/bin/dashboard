@@ -1,0 +1,856 @@
+#!/usr/bin/env python3
+"""factory のダッシュボード。job の状態・タスク・判定・問い・コスト・履歴をブラウザで見て、builder の問いに答える。
+
+使い方:
+  factory/bin/dashboard [<ポート>]            サーバを前で動かす（既定 18900）。http://localhost:<ポート>/ を開く
+  factory/bin/dashboard --ensure [--open] [<ポート>]
+      動いていなければ裏で起動し（ログは .dev/factory-dashboard.log）、立ち上がるまで待って URL を出す。
+      --open で既定のブラウザで開く（もう動いていて、見ているタブがあれば開かない）。/factory run の最初にオーケストレーターが流す
+  /api/jobs                 全 job の状態（JSON）。job ごとの attention は、人が気づくべき出来事
+                            （needs-human・human-review・答えの無い問い。key は出来事ごとに一意）
+  /favicon.svg              favicon（人待ちのバッジは画面がこれに重ねて描く）
+  /manifest.webmanifest     アプリとしてインストールするときの名前・色・アイコン（/icon-192.png・/icon-512.png）
+  /api/file?job=&path=      job フォルダの中のファイル（テキスト）
+  /api/review?job=&task=    タスクの PR のレビュー画面のデータ（review-page/<task>/ の data.json・state・投稿の記録）
+  /dashboard-review.js      レビュー画面（#review/<job>/<task>）の UI
+  /api/search?q=            job フォルダの中の .md・.json を、大文字小文字を区別せずに探す（job ごとに当たった行を数件）
+  /api/timeline?job=        job のステップ（工程 × round）ごとの成果物・判断・仮決定・コスト（factory/lib/timeline.py）
+  /api/graph                job の関係（factory/lib/work_graph.py）。エピック → 案件・バグ → サブタスク → work の木と、
+                            タスクの依存・未マージの PR に積んだタスク。チケットの種類・件名・親は job ticket-tree の記録
+  /api/sessions             このマシンで動いている Claude Code のセッション（factory/lib/sessions.py）。状態・最後のやりとり・job
+  /api/session?id=          セッションの詳細。Desktop の要約（状態・人に求めること・まとめ）と、最近の会話（人と Claude の本文だけ）
+  /api/usage                プランの使用量の上限（5 時間・週の %・リセット時刻。factory/lib/usage.py）。取りに来たときに
+                            10 分過ぎていれば裏で claude を 1 回呼んで取り直す。FACTORY_NO_USAGE=1 で呼ばない
+  /api/costs                ステップ・エージェント・モデル・job ごとのトークンとコスト（factory/bin/insights costs --json と同じ形）
+  /api/interventions        人の介入の集計（factory/bin/insights --json と同じ形）
+  POST /api/answer          問いに答える。{"job", "qid", "mode": "matches"} は仮決定どおり（job answer --matches）。
+                            {"job", "qid", "mode": "reply", "text"} は仮決定と違う答えで、plan の直し待ちとして
+                            設計セッションへ渡す（job reply。job watch が知らせる）。同じオリジンの JSON だけ受ける
+  POST /api/review/save     レビュー画面の書き込み {job, task, kind, id, value} を state に保存する（同じオリジンの JSON だけ）
+  POST /api/review/post     state から PR のレビューを組み立てて投稿する（pr-review の review_store.post。同じオリジンの
+                            JSON で、Host がループバックのときだけ）。job・task はダッシュボードが知っている job のタスクだけ
+
+レビュー画面: factory の job の PR は、ビルド（build-review-page.py --data-only）が書いた review.data.json を
+このサーバが配り、書き込みの保存と投稿も受け持つ（PR ごとのサーバは立てない）。保存と投稿の組み立ては
+単体の /pr-review の serve-review-page.py と同じ review_store.py。ページの操作の計測（心拍・タブ移動）はまだしない。
+
+通知: 画面（ブラウザの Notification）が人待ちの出来事を知らせる。どのタブも /api/jobs を
+BROWSER_IDLE_SEC 秒取りに来ていない（閉じている）あいだに新しく起きた出来事は、このサーバが macOS の通知
+（osascript）で知らせる。どちらも同じ出来事は 1 回だけ（サーバは起動時にある出来事を知らせない）。
+FACTORY_NO_NOTIFY=1 で macOS の通知を止める。
+job はワークスペース（FACTORY_ROOT。既定はこのファイルのあるチェックアウト）の job フォルダから読む。worktree で直した
+ダッシュボードを実データで確かめるときは、FACTORY_ROOT=<元のチェックアウト> を渡して別のポートで立てる（渡さないと job が 0 件）。
+
+タスクの PR のレビュー画面のデータ（review.data.json）があれば review_data を true で、PR のタイトルを
+review_title で返す（サイドバーの「レビュー」の一覧に出す）。無くて、pr-review の
+レビューページが開いていれば（~/.claude/pr-review/pages/ の登録。serve-review-page.py が書く）、その URL を
+review_page で返す（data.json の無い、移行中の job 用）。ページから投稿していれば、最後の投稿の
+種類・判定（直す / OK）と、job take-review で反映したかを review_post で返す。
+レビューボードの「あなたの番」は review_turn で返す（human-review で、まだ投稿していないか、反映した投稿のあとに
+作り直して戻ってきたもの。今の human-review の間に反映した OK は before-done を回している間も番にしない）。
+人の PR レビューが「直す」で終わり、エージェントの作り直しを待っている job は review_fix で返す（画面は
+「PR レビュー」と別の「修正待ち（エージェント）」の列に出し、作り直して human-review に戻ったら PR レビューに戻す）。
+人の PR レビューが全 PR で OK になり（job take-review で記録済み）、before-done（SAMPLE はテストチケット）を待っている job は
+review_ok で返す（画面は「done 前の工程待ち」の列。before-done を done・skip にすると、advance done を待つ PR レビューの列に戻る）。
+書き込みは POST /api/answer だけで、factory/bin/job を別プロセスで呼んで任せる（job の load はロックを
+プロセスが終わるまで持つので、常駐するこのサーバの中では呼ばない）。コストはトランスクリプトを読むので 60 秒だけ使い回す。
+"""
+
+import importlib.machinery
+from datetime import datetime
+import re
+import importlib.util
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+FACTORY = Path(__file__).resolve().parents[1]
+HTML = FACTORY / "dashboard.html"
+REVIEW_JS = FACTORY / "dashboard-review.js"
+
+# factory/bin/job を関数として読み込む（拡張子が無いので loader を明示する）
+_loader = importlib.machinery.SourceFileLoader("factory_job", str(FACTORY / "bin" / "job"))
+_spec = importlib.util.spec_from_loader("factory_job", _loader)
+J = importlib.util.module_from_spec(_spec)
+_loader.exec_module(J)
+
+_ins_loader = importlib.machinery.SourceFileLoader("factory_insights", str(FACTORY / "bin" / "insights"))
+_ins_spec = importlib.util.spec_from_loader("factory_insights", _ins_loader)
+INS = importlib.util.module_from_spec(_ins_spec)
+_ins_loader.exec_module(INS)
+IV = INS.I  # factory/lib/interventions.py
+
+import sessions as SS  # noqa: E402
+import usage as US  # noqa: E402  プランの使用量の上限（factory/lib/usage.py）
+import work_graph as WG  # noqa: E402  ジョブの関係のグラフ（factory/lib）
+import app_icon  # noqa: E402  アプリとしてインストールするときのアイコン（factory/lib）  factory/lib（job を読み込んだときに sys.path に入っている）
+
+sys.path.insert(0, str(J.PR_REVIEW))
+import review_store as RS  # noqa: E402  pr-review の保存と投稿（serve-review-page.py と共通）
+try:
+    import metrics as PR_METRICS  # noqa: E402  投稿の記録（metrics.py posted 相当）
+except Exception:  # 計測が壊れていても投稿はできるようにする
+    PR_METRICS = None
+
+_cost_cache = {}
+_timeline_cache = {}
+_costs_cache = {"at": 0.0, "data": None}
+TIMELINE_TTL_SEC = 20  # トランスクリプトを全部なめるので、ポーリングのたびには読まない
+COSTS_TTL_SEC = 60
+REVIEW_PAGES = Path.home() / ".claude" / "pr-review" / "pages"
+PR_URL = re.compile(r"github\.com/([^/]+/[^/]+)/pull/(\d+)")
+
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def review_pages():
+    """pr-review の起動中のレビューページ。{(repo, pr): url}（プロセスが止まった登録は無視する）。"""
+    pages = {}
+    for p in REVIEW_PAGES.glob("*.json"):
+        try:
+            d = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if alive(d.get("pid")):
+            pages[(d["repo"], int(d["pr"]))] = d["url"]
+    return pages
+
+
+def review_page_of(pr_url, pages):
+    m = PR_URL.search(pr_url or "")
+    return pages.get((m.group(1), int(m.group(2)))) if m else None
+
+
+def cost(job):
+    hit = _cost_cache.get(job["id"])
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    total = J.cost_of(job)[0]
+    _cost_cache[job["id"]] = (time.time(), total)
+    return total
+
+
+def verdict(path):
+    line = J.first_line(path)
+    return line
+
+
+def product_name(job):
+    """汎用化の前に作った job.json（product が無い）は、チケットの形からパックを引く。"""
+    try:
+        return J.product_of(job).name
+    except Exception:
+        return "?"
+
+
+def ticket_links(job):
+    """ダッシュボードに出すチケット（SAMPLE は案件。パックの task_tickets の dashboard の欄）と URL。"""
+    try:
+        prod = J.product_of(job)
+        return [{"ticket": t, "url": prod.url_for(t)} for t in J.dashboard_tickets(job)]
+    except Exception:
+        return [{"ticket": J.ticket_of(job), "url": None}]
+
+
+FINISHED = ("done", "abandoned")
+
+
+def attention(jid, job):
+    """人が気づくべき出来事。[{key, kind, job, title, body, urgent}]。key は同じ出来事なら変わらない。"""
+    events = []
+    stage = job.get("stage")
+    nh = job.get("needs_human") or {}
+    if stage == "needs-human" and nh:
+        events.append({"key": f"{jid}|needs-human@{nh.get('at')}", "kind": "needs-human", "job": jid, "urgent": True,
+                       "title": f"判断待ち: {jid}", "body": J.one_line(nh.get("reason") or "")[:160]})
+    if stage == "human-review" and not review_fix(job) and not review_ok(job):  # 投稿したら、PR を見る番は終わり
+        at = next((h["at"] for h in reversed(job.get("history", [])) if "→ human-review" in h.get("event", "")), "")
+        prs = ", ".join(t["pr"] for t in job["tasks"].values() if t.get("pr"))
+        events.append({"key": f"{jid}|human-review@{at}", "kind": "human-review", "job": jid, "urgent": False,
+                       "title": f"PR を見る: {jid}", "body": prs[:160] or "PR ごとに /pr-review"})
+    if stage in FINISHED:
+        return events  # 終わった job に残った問いには、もう答えない
+    for qid in J.open_questions(job):
+        q = job["questions"][qid]
+        if q.get("reply"):
+            continue  # 人は答えた。plan の直しは設計セッションの番
+        events.append({"key": f"{jid}|{qid}", "kind": "question", "job": jid, "qid": qid, "urgent": bool(q.get("blocking")),
+                       "title": f"問い {qid}{'（blocking）' if q.get('blocking') else ''}: {jid}",
+                       "body": f"{q.get('task', '')} · カードを開いて答える"})
+    return events
+
+
+def review_post(jd, tid, job):
+    """レビューページからの最後の投稿: {event, verdict, label, url, at, taken}。投稿が無ければ None。"""
+    posts = J.RP.posts(jd, tid)
+    if not posts:
+        return None
+    p = posts[-1]
+    rec = next((r for r in job.get("review_posts", {}).get(tid, []) if r["key"] == J.RP.post_key(p)), None)
+    verdict = rec["verdict"] if rec else J.RP.verdict_of(p)
+    return {"event": p.get("event"), "verdict": verdict, "label": J.RP.post_summary(p, verdict), "url": p.get("url"),
+            "at": p.get("at"), "taken": bool(rec)}
+
+
+def _instant(at):
+    try:
+        return datetime.fromisoformat(at)
+    except (TypeError, ValueError):
+        return None
+
+
+def review_turn(job, post):
+    """レビューボードで人の番か。human-review で、まだ投稿していないか、反映した投稿のあとに作り直して
+    human-review に戻ってきたタスク（直すの投稿・job feedback のどちらの作り直しも）。今の human-review の間に
+    反映した OK は、before-done を回している間も番にしない。"""
+    if job.get("stage") != "human-review":
+        return False
+    if not post:
+        return True
+    if not post["taken"]:
+        return False
+    entered = next((h.get("at") for h in reversed(job.get("history", [])) if "→ human-review" in h.get("event", "")), None)
+    posted, entered = _instant(post.get("at")), _instant(entered)
+    return bool(posted and entered and posted < entered)
+
+
+FIX_STAGES = ("building", "integrating", "accepting", "reviewing", "approving")
+REVIEW_FIX_EVENT = re.compile(r"^human-review → building（feedback-\d+\.md")
+
+
+def review_fix(job):
+    """人の PR レビューで「直す」になり、エージェントの作り直しを待っている job か。
+    {"phase": "take", "tasks": [...]}（ページの「直す」の投稿をまだ job take-review していない）か、
+    {"phase": "rework", "feedback": "feedback-<k>.md"}（job feedback・take-review で human-review から戻り、
+    まだ human-review に戻っていない）。どちらでもなければ None。"""
+    stage = job.get("stage")
+    if stage == "human-review":
+        tasks = sorted({tid for tid, p in J.untaken_posts(job) if J.RP.verdict_of(p) == "fix"})
+        return {"phase": "take", "tasks": tasks} if tasks else None
+    if stage not in FIX_STAGES:
+        return None
+    for h in reversed(job.get("history", [])):
+        event = h.get("event", "")
+        if "→ human-review" in event:
+            return None  # 最後に human-review へ出たあと、人の指摘では戻っていない
+        m = REVIEW_FIX_EVENT.match(event)
+        if m:
+            return {"phase": "rework", "feedback": m.group(0).split("（", 1)[1]}
+    return None
+
+
+def review_ok(job):
+    """人の PR レビューが全 PR で OK になり、before-done の工程を待っている job か（J.before_done_waiting）。
+    {"label", "command", "state"}（その工程）。そうでなければ None。"""
+    step = J.before_done_waiting(job)
+    return {"label": step["label"], "command": step["command"], "state": step["state"]} if step else None
+
+
+_titles = {}  # review.data.json のパス → (mtime, PR のタイトル)。一覧のために 3 秒ごとに全部を読み直さない
+
+
+def review_title(path):
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    hit = _titles.get(path)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    try:
+        title = json.loads(path.read_text()).get("h1")
+    except (OSError, ValueError):
+        title = None
+    _titles[path] = (mtime, title)
+    return title
+
+
+def job_summary(jid, pages=None):
+    pages = review_pages() if pages is None else pages
+    jd = J.job_dir(jid)
+    job = json.loads((jd / "job.json").read_text())
+    tasks = []
+    for tid in J.topo_order(job):
+        t = job["tasks"][tid]
+        rd = jd / "tasks" / tid / f"round-{t['round']}"
+        data_path = J.RP.page_dir(jd, tid) / "review.data.json"
+        local = job.get("practice") and job["stage"] == "human-review" and tid in J.review_targets(job)
+        has_data = bool(local or data_path.is_file())
+        post = review_post(jd, tid, job)
+        tasks.append({
+            "id": tid, "repo": t["repo"], "branch": t["branch"], "stage": t["stage"], "round": t["round"],
+            "used": t.get("used", 0), "deps": t["deps"], "ac": t["ac"], "pr": t.get("pr"),
+            "pending": t.get("pending", []), "review_data": has_data,
+            "review_title": f"練習 · {t['branch']} の差分" if local else review_title(data_path) if has_data else None,
+            "review_page": None if has_data else review_page_of(t.get("pr"), pages),
+            "review_post": post,
+            "review_turn": review_turn(job, post),
+            "build": verdict(jd / "tasks" / tid / "build.md"),
+            "gate": verdict(rd / "checks.md") if t["round"] else None,
+        })
+    rr = job["review_round"]
+    reviews = {r: verdict(J.review_file(job, r)) for r in job["reviewers"]}  # 引き継いだレビュアーは PASS した round のもの
+    files = [{"path": str(p.relative_to(jd)), "first": J.first_line(p) if p.suffix == ".md" else None}
+             for p in sorted(jd.rglob("*"))
+             if p.is_file() and not p.name.startswith(".") and p.name != "login-url.txt" and "shots" not in p.parts]
+    return {
+        "id": jid, "product": job.get("product") or product_name(job), "stage": job["stage"],
+        "ticket": J.ticket_of(job), "tickets": ticket_links(job),
+        "practice": job.get("practice", False), "risk": job["risk"], "kind": J.kind_of(job),
+        "has_fe": J.uses_screen(job),
+        "surfaces": job.get("surfaces", []), "spec_version": job["spec_version"], "review_round": rr,
+        "reviewers": job["reviewers"], "reviews": reviews,
+        "integration": verdict(jd / "integration" / f"round-{job.get('integration_round', 0)}" / "checks.md")
+        if job.get("integration_round") else None,
+        "accept": verdict(jd / "acceptance" / f"round-{job.get('accept_round', 0)}" / "result.md")
+        if job.get("accept_round") else None,
+        "approve": verdict(J.approve_file(job)),  # 引き継いだなら APPROVE した round のもの
+        "needs_human": job.get("needs_human") if job["stage"] == "needs-human" else None,
+        "review_fix": review_fix(job),
+        "review_ok": review_ok(job),
+        "steps": [{**st, "state_label": J.STEP_STATE_LABELS[st["state"]]} for st in J.steps_status(job)],
+        "questions": [{"id": qid, **q} for qid, q in sorted(job.get("questions", {}).items(), key=lambda x: J.id_num(x[0]))],
+        "tasks": tasks, "history": job.get("history", [])[-30:], "files": files,
+        "created": job.get("created"), "ended": job.get("ended"), "cost_usd": round(cost(job), 2),
+        "attention": attention(jid, job),
+        "interventions": IV.summarize(job, jd)["totals"],
+    }
+
+
+def graph_input(jid):
+    """work_graph.build に渡す job の素の形（タスクの PR のチケットと、ダッシュボードの欄（SAMPLE は案件））。"""
+    job = json.loads((J.job_dir(jid) / "job.json").read_text())
+    tasks = []
+    for tid in J.topo_order(job):
+        t = job["tasks"][tid]
+        try:
+            attach = J.task_ticket(job, tid)
+            anken = next((v for spec, v in J.task_tickets(job, tid) if spec.get("dashboard") and v), None)
+        except Exception:
+            attach = anken = None
+        tasks.append({"id": tid, "repo": t["repo"], "branch": t["branch"], "stage": t["stage"], "pr": t.get("pr"),
+                      "deps": t["deps"], "base_prs": t.get("base_prs") or [], "attach": attach, "anken": anken})
+    return {"id": jid, "slug": job.get("slug"), "ticket": J.ticket_of(job), "stage": job["stage"], "kind": J.kind_of(job),
+            "practice": job.get("practice", False), "created": job.get("created"),
+            "product": job.get("product") or product_name(job), "jira": job.get("jira") or {}, "tasks": tasks}
+
+
+def work_graph():
+    """全 job の関係のグラフ（factory/lib/work_graph.py）。チケットには Jira の URL を添える。"""
+    data = WG.build([graph_input(jid) for jid in J.all_job_ids()])
+    prods = {}
+    for n in data["tickets"].values():
+        if n["product"] not in prods:
+            try:
+                prods[n["product"]] = J.P.by_name(n["product"]) if n["product"] else None
+            except Exception:
+                prods[n["product"]] = None
+        prod = prods[n["product"]]
+        n["url"] = prod.url_for(n["key"]) if prod else None
+    return data
+
+
+def job_timeline(jid):
+    hit = _timeline_cache.get(jid)
+    if hit and time.time() - hit[0] < TIMELINE_TTL_SEC:
+        return hit[1]
+    jd = J.job_dir(jid)
+    data = INS.T.timeline(json.loads((jd / "job.json").read_text()), jd, INS.PRICES)
+    _timeline_cache[jid] = (time.time(), data)
+    return data
+
+
+def costs_report():
+    if _costs_cache["data"] is None or time.time() - _costs_cache["at"] >= COSTS_TTL_SEC:
+        _costs_cache["data"] = INS.cost_report()
+        _costs_cache["at"] = time.time()
+    return _costs_cache["data"]
+
+
+def interventions_report():
+    return INS.report(INS.load_all())
+
+
+def issues_url():
+    """このワークスペースの GitHub Issues（label: factory）の URL。origin が GitHub でなければ空。"""
+    r = subprocess.run(["git", "-C", str(FACTORY.parent), "remote", "get-url", "origin"], capture_output=True, text=True)
+    m = re.search(r"github\.com[:/]([^/]+/[^/\s]+?)(?:\.git)?$", r.stdout.strip()) if r.returncode == 0 else None
+    return f"https://github.com/{m.group(1)}/issues?q=is%3Aopen+label%3Afactory" if m else ""
+
+
+ISSUES_URL = issues_url()
+
+
+SEARCH_SUFFIXES = {".md", ".json"}
+SEARCH_HITS_PER_JOB = 3
+
+
+def search(q):
+    """job フォルダの中の .md・.json から q を含む行を探す。[{id, hits: [{path, line}]}]（当たった job だけ）。"""
+    needle = q.strip().lower()
+    if not needle:
+        return []
+    found = []
+    for jid in J.all_job_ids():
+        jd = J.job_dir(jid)
+        hits = []
+        for p in sorted(jd.rglob("*")):
+            if not p.is_file() or p.suffix not in SEARCH_SUFFIXES or p.name.startswith(".") or "shots" in p.parts:
+                continue
+            for line in p.read_text(errors="replace").splitlines():
+                if needle in line.lower():
+                    hits.append({"path": str(p.relative_to(jd)), "line": line.strip()[:200]})
+                    break  # 1 ファイル 1 行まで
+            if len(hits) >= SEARCH_HITS_PER_JOB:
+                break
+        if hits:
+            found.append({"id": jid, "hits": hits})
+    return found
+
+
+# ---- レビュー画面 00000000-0000-4000-8000-000000000001----------------------
+
+class ReviewError(Exception):
+    def __init__(self, code, message, extra=None):
+        super().__init__(message)
+        self.code, self.extra = code, extra or {}
+
+
+def review_dir(jid, tid):
+    """job・task からページの作業フォルダ（<job>/review-page/<task>/）。知らない job・task・外を指す名前は断る。"""
+    if not isinstance(jid, str) or not isinstance(tid, str) or jid not in J.all_job_ids():
+        raise ReviewError(404, "job が無い")
+    jd = J.job_dir(jid).resolve()
+    tasks = json.loads((jd / "job.json").read_text()).get("tasks", {})
+    if tid not in tasks:
+        raise ReviewError(404, "タスクが無い")
+    d = J.RP.page_dir(jd, tid).resolve()
+    if jd not in d.parents:
+        raise ReviewError(404, "タスクが無い")
+    return d
+
+
+_states = {}  # state のパス → (State, 最後に見た mtime)。1 ファイル 1 つにして、書き込みの取り違えを防ぐ
+_states_lock = threading.Lock()
+
+
+def review_state(d):
+    path = d / "review.state.json"
+    with _states_lock:
+        mtime = path.stat().st_mtime_ns if path.exists() else None
+        hit = _states.get(path)
+        if hit is None or hit[1] != mtime:  # 外で書き換わった（単体のサーバ・手で直した）ら読み直す
+            hit = (RS.State(path), mtime)
+            _states[path] = hit
+        return hit[0]
+
+
+def _remember_state(d):
+    path = d / "review.state.json"
+    with _states_lock:
+        if path in _states:
+            _states[path] = (_states[path][0], path.stat().st_mtime_ns if path.exists() else None)
+
+
+def review_meta(d):
+    try:
+        return json.loads((d / "review.meta.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def practice_call(d, body=None):
+    job = json.loads((d.parent.parent / "job.json").read_text())
+    if not job.get("practice"):
+        return None
+    args = [str(Path(__file__).with_name("job")), "practice-diff" if body is None else "practice-review", job["id"], d.name]
+    res = subprocess.run(args, input=json.dumps(body), text=True, capture_output=True)
+    if res.returncode:
+        raise ReviewError(409, res.stderr.strip() or "処理できませんでした")
+    return json.loads(res.stdout) if body is None else {"ok": True}
+
+
+def review_get(jid, tid):
+    d = review_dir(jid, tid)
+    local = practice_call(d)
+    if local:
+        return local
+    try:
+        data = json.loads((d / "review.data.json").read_text())
+    except (OSError, ValueError):
+        raise ReviewError(404, "レビュー画面のデータ（review.data.json）がまだ無い。factory がページを組み立て中か、組み立てに失敗した")
+    return {"job": jid, "task": tid, "data": data, "state": review_state(d).snapshot(),
+            "posts": RS.read_posts(d / "review.posted.json")}
+
+
+def review_save(body):
+    d = review_dir(body.get("job"), body.get("task"))
+    try:
+        kind, doc_id, value = RS.parse_save(body)
+    except RS.PostError as e:
+        raise ReviewError(e.code, str(e))
+    state = review_state(d)
+    with _states_lock:  # 書いた直後の mtime を覚えるまでに、ほかのリクエストが読み直さないように
+        state.put(kind, doc_id, value)
+        path = d / "review.state.json"
+        _states[path] = (state, path.stat().st_mtime_ns)
+    return {"ok": True}
+
+
+def review_send(body):
+    d = review_dir(body.get("job"), body.get("task"))
+    try:
+        local = practice_call(d, body)
+        if local:
+            return local
+        rec = RS.post(review_meta(d), review_state(d), body, d / "review.html", PR_METRICS)
+    except RS.PostError as e:
+        raise ReviewError(e.code, str(e), e.extra)
+    finally:
+        _remember_state(d)
+    return {"ok": True, **rec}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, code, body, ctype):
+        data = body.encode() if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        try:
+            if url.path in ("/", "/index.html"):
+                self.send(200, HTML.read_text().replace("{{ISSUES_URL}}", ISSUES_URL or "#"), "text/html; charset=utf-8")
+            elif url.path == "/dashboard-review.js":
+                self.send(200, REVIEW_JS.read_text(), "text/javascript; charset=utf-8")
+            elif url.path == "/api/review":
+                q = parse_qs(url.query)
+                try:
+                    out = review_get(q.get("job", [""])[0], q.get("task", [""])[0])
+                    self.send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
+                except ReviewError as e:
+                    self.send(e.code, json.dumps({"error": str(e)}, ensure_ascii=False), "application/json; charset=utf-8")
+            elif url.path in ("/favicon.svg", "/favicon.ico"):
+                self.send(200, FAVICON, "image/svg+xml")
+            elif url.path == "/manifest.webmanifest":
+                self.send(200, json.dumps(MANIFEST, ensure_ascii=False), "application/manifest+json; charset=utf-8")
+            elif url.path in ICON_PATHS:
+                self.send(200, icon_png(ICON_PATHS[url.path]), "image/png")
+            elif url.path == "/api/status":
+                # --ensure の確かめ用。タブが見ている印（browser_seen）は付けない
+                self.send(200, json.dumps({"dashboard": True, "browser_active": NOTIFIER.browser_active()}),
+                          "application/json; charset=utf-8")
+            elif url.path == "/api/jobs":
+                NOTIFIER.browser_seen()
+                pages = review_pages()
+                self.send(200, json.dumps([job_summary(j, pages) for j in J.all_job_ids()], ensure_ascii=False),
+                          "application/json; charset=utf-8")
+            elif url.path == "/api/graph":
+                self.send(200, json.dumps(work_graph(), ensure_ascii=False), "application/json; charset=utf-8")
+            elif url.path == "/api/usage":
+                US.refresh_if_due()
+                self.send(200, json.dumps(US.snapshot(), ensure_ascii=False), "application/json; charset=utf-8")
+            elif url.path == "/api/sessions":
+                out = SS.list_sessions(J.CONFIG.get("prices_usd_per_mtok", {}), set(J.all_job_ids()))
+                self.send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
+            elif url.path == "/api/session":
+                items = SS.detail(parse_qs(url.query).get("id", [""])[0])
+                if items is None:
+                    self.send(404, "動いているセッションに無い", "text/plain; charset=utf-8")
+                else:
+                    self.send(200, json.dumps(items, ensure_ascii=False), "application/json; charset=utf-8")
+            elif url.path == "/api/timeline":
+                jid = parse_qs(url.query).get("job", [""])[0]
+                if jid not in J.all_job_ids():
+                    self.send(404, "job が無い", "text/plain; charset=utf-8")
+                else:
+                    self.send(200, json.dumps(job_timeline(jid), ensure_ascii=False), "application/json; charset=utf-8")
+            elif url.path == "/api/costs":
+                self.send(200, json.dumps(costs_report(), ensure_ascii=False), "application/json; charset=utf-8")
+            elif url.path == "/api/interventions":
+                self.send(200, json.dumps(interventions_report(), ensure_ascii=False), "application/json; charset=utf-8")
+            elif url.path == "/api/search":
+                q = parse_qs(url.query).get("q", [""])[0]
+                self.send(200, json.dumps(search(q), ensure_ascii=False), "application/json; charset=utf-8")
+            elif url.path == "/api/file":
+                q = parse_qs(url.query)
+                jid, rel = q.get("job", [""])[0], q.get("path", [""])[0]
+                jd = J.job_dir(jid).resolve()
+                target = (jd / rel).resolve()
+                if jd not in target.parents or not target.is_file() or target.name == "login-url.txt":
+                    self.send(404, "not found", "text/plain; charset=utf-8")
+                else:
+                    self.send(200, target.read_text(errors="replace"), "text/plain; charset=utf-8")
+            else:
+                self.send(404, "not found", "text/plain; charset=utf-8")
+        except J.Refused as e:
+            self.send(400, str(e), "text/plain; charset=utf-8")
+        except Exception as e:  # 1 つの job が壊れていても画面は出す
+            self.send(500, f"{type(e).__name__}: {e}", "text/plain; charset=utf-8")
+
+    def do_POST(self):
+        url = urlparse(self.path)
+        if url.path in ("/api/review/save", "/api/review/post"):
+            return self.review_write(url.path)
+        if url.path != "/api/answer":
+            return self.send(404, "not found", "text/plain; charset=utf-8")
+        if not same_origin(self.headers, self.server.server_address[1]):
+            return self.send(403, "同じオリジンの JSON だけ受ける", "text/plain; charset=utf-8")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(length, 64 * 1024)) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("JSON のオブジェクトで送る")
+            code, message = answer(body)
+            self.send(code, json.dumps({"message": message}, ensure_ascii=False), "application/json; charset=utf-8")
+        except (ValueError, subprocess.TimeoutExpired) as e:
+            self.send(400, json.dumps({"message": str(e)}, ensure_ascii=False), "application/json; charset=utf-8")
+
+    def review_write(self, path):
+        """レビュー画面の保存と投稿。投稿は GitHub に書くので、DNS リバインディングに備えて Host もループバックに限る。"""
+        def reply(code, obj):
+            self.send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
+        if not same_origin(self.headers, self.server.server_address[1]):
+            return reply(403, {"error": "同じオリジンの JSON だけ受ける"})
+        if path.endswith("/post") and not RS.loopback_host(self.headers.get("Host")):
+            return reply(403, {"error": "loopback only"})
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > RS.MAX_BODY:
+            return reply(400, {"error": "bad content-length"})
+        try:
+            body = json.loads(self.rfile.read(length))
+        except ValueError as e:
+            return reply(400, {"error": f"bad json: {e}"})
+        if not isinstance(body, dict):
+            return reply(400, {"error": "JSON のオブジェクトで送る"})
+        try:
+            reply(200, review_send(body) if path.endswith("/post") else review_save(body))
+        except ReviewError as e:
+            reply(e.code, {"error": str(e), **e.extra})
+        except Exception as e:  # noqa: BLE001
+            reply(500, {"error": f"{type(e).__name__}: {e}"})
+
+
+# 黒緑の地に緑の「>_」（ターミナルのプロンプト）。画面の h1 と同じ色
+FAVICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<rect x="2" y="2" width="60" height="60" rx="12" fill="#040906" stroke="#3ee06e" stroke-width="4"/>
+<path d="M15 21 L28 32 L15 43" fill="none" stroke="#3ee06e" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="31" y="40" width="18" height="6.5" rx="2" fill="#3ee06e"/>
+</svg>"""
+
+# アプリとしてインストールする（Chrome の「ページをアプリとしてインストール」・Safari の「Dock に追加」）ときの名前・アイコン・色。
+# localhost はブラウザが安全なページとして扱うので、HTTPS が無くてもインストールできる。開くのは画面だけで、サーバは別に動かしておく
+ICON_PATHS = {"/icon-192.png": 192, "/icon-512.png": 512}
+MANIFEST = {
+    "name": "Software factory",
+    "short_name": "factory",
+    "description": "factory の job・問い・レビュー・セッションを見るダッシュボード",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "background_color": "#050505",  # 開いた瞬間に白く光らないよう、画面の地の色にそろえる
+    "theme_color": "#050505",
+    "icons": [{"src": path, "sizes": f"{n}x{n}", "type": "image/png", "purpose": "any"} for path, n in ICON_PATHS.items()],
+}
+_icons = {}
+
+
+def icon_png(size):
+    if size not in _icons:
+        _icons[size] = app_icon.png(size)  # 512 で 0.5 秒ほど。1 回だけ描く
+    return _icons[size]
+
+
+BROWSER_IDLE_SEC = 90  # 裏のタブは 1 分に 1 回まで間引かれるので、それより長く待つ
+NOTIFY_EVERY_SEC = 15
+
+
+class Notifier:
+    """どのタブも見ていないあいだに新しく起きた人待ちの出来事を、macOS の通知で知らせる。"""
+
+    def __init__(self, send=None):
+        self.seen = None  # 最初の巡回で、そのときある出来事を知らせずに覚える
+        self.last_browser = 0.0
+        self.send = send or notify_macos
+        self.lock = threading.Lock()
+
+    def browser_seen(self):
+        self.last_browser = time.time()
+
+    def browser_active(self, now=None):
+        return (now or time.time()) - self.last_browser < BROWSER_IDLE_SEC
+
+    def tick(self, events, now=None):
+        """出来事の一覧を受け、知らせたものを返す。タブが見ているあいだは画面に任せて覚えるだけ。"""
+        with self.lock:
+            keys = {e["key"] for e in events}
+            if self.seen is None:
+                self.seen = keys
+                return []
+            new = [e for e in events if e["key"] not in self.seen]
+            self.seen |= keys
+            if not new or self.browser_active(now):
+                return []
+            for e in new:
+                self.send(e)
+            return new
+
+    def current_events(self):
+        events = []
+        for jid in J.all_job_ids():
+            try:
+                events += attention(jid, json.loads((J.job_dir(jid) / "job.json").read_text()))
+            except Exception:
+                continue  # 書きかけ・壊れた job は次の巡回で
+        return events
+
+    def run(self):
+        while True:
+            try:
+                self.tick(self.current_events())
+            except Exception as e:
+                print(f"notifier: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            time.sleep(NOTIFY_EVERY_SEC)
+
+
+def notify_macos(event):
+    """osascript の通知。文字列は argv で渡す（AppleScript に埋め込まない）。"""
+    if sys.platform != "darwin" or os.environ.get("FACTORY_NO_NOTIFY") == "1":
+        return
+    script = ["on run argv", "display notification (item 2 of argv) with title \"factory\" "
+              "subtitle (item 1 of argv) sound name \"Glass\"", "end run"]
+    args = ["osascript"] + [a for line in script for a in ("-e", line)] + [event["title"], event["body"] or " "]
+    try:
+        subprocess.run(args, capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+NOTIFIER = Notifier()
+
+JOB_BIN = FACTORY / "bin" / "job"
+QID = re.compile(r"Q-\d+")
+MATCHES_TEXT = "仮決定どおり（ダッシュボードから）"
+
+
+def answer(body):
+    """問いに答える。job のコマンドの終了コードと出力を返す。"""
+    jid, qid, mode = body.get("job", ""), body.get("qid", ""), body.get("mode")
+    if jid not in J.all_job_ids() or not QID.fullmatch(qid):
+        return 400, "job か問いの ID が違う"
+    if mode == "matches":
+        args, text = ["answer", jid, qid, "--matches"], MATCHES_TEXT
+    elif mode == "reply":
+        args, text = ["reply", jid, qid], str(body.get("text", ""))
+    else:
+        return 400, f"mode は matches か reply: {mode!r}"
+    r = subprocess.run([sys.executable, str(JOB_BIN), *args], input=text, capture_output=True, text=True,
+                       cwd=str(FACTORY.parent), timeout=60, env={**os.environ, "FACTORY_ANSWER_BY": "dashboard"})
+    return (200 if r.returncode == 0 else 409), (r.stdout if r.returncode == 0 else r.stderr).strip()
+
+
+def same_origin(headers, port):
+    """ほかのサイトのページから localhost へ送られた書き込みを受けない。"""
+    if headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+        return False  # フォームの送信（プリフライト無し）では JSON にできない
+    origin = headers.get("Origin")
+    return origin in (f"http://localhost:{port}", f"http://127.0.0.1:{port}")
+
+
+def listening(port):
+    with socket.socket() as sock:
+        sock.settimeout(0.3)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def dashboard_status(port):
+    """そのポートのダッシュボードの状態（{dashboard, browser_active}）。このダッシュボードでなければ None。"""
+    try:
+        with urllib.request.urlopen(f"http://localhost:{port}/api/status", timeout=5) as res:
+            d = json.loads(res.read())
+            return d if isinstance(d, dict) and d.get("dashboard") else None
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            return None
+    except Exception:
+        return None
+    # /api/status の無い古い版が動いている（再起動するまで）。タブは見ているとみなして開かない
+    try:
+        with urllib.request.urlopen(f"http://localhost:{port}/api/jobs", timeout=5) as res:
+            return {"dashboard": True, "browser_active": True} if isinstance(json.loads(res.read()), list) else None
+    except Exception:
+        return None
+
+
+def should_open(open_browser, started, status):
+    """ブラウザを開くか。起動したばかりか、見ているタブが無いときだけ（開いているのに毎回タブを増やさない）。"""
+    if not open_browser or os.environ.get("FACTORY_NO_BROWSER") == "1":  # テストではブラウザを開かない
+        return False
+    return started or not (status or {}).get("browser_active")
+
+
+def ensure(port, open_browser):
+    """動いていなければ裏で起動し、立ち上がるのを待つ。ほかのサーバがポートを使っていたら止める。"""
+    url = f"http://localhost:{port}/"
+    log_path = FACTORY.parent / ".dev" / "factory-dashboard.log"
+    started = False
+    if not listening(port):
+        log_path.parent.mkdir(exist_ok=True)
+        with open(log_path, "a") as log:
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), str(port)], stdout=log, stderr=log,
+                             stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(FACTORY.parent))
+        for _ in range(50):
+            if listening(port):
+                break
+            time.sleep(0.2)
+        started = True
+    status = dashboard_status(port)
+    if status is None:
+        print(f"dashboard: ポート {port} でダッシュボードが答えない（別のサーバが使っているか、起動に失敗した。{log_path}）。"
+              "別のポートを渡す", file=sys.stderr)
+        sys.exit(1)
+    opened = should_open(open_browser, started, status)
+    if opened:
+        webbrowser.open(url)
+    print(f"dashboard: {url}（{'起動した' if started else 'もう動いている'}{'、ブラウザで開いた' if opened else '、開いているタブがあるので開かない' if open_browser and not started else ''}）")
+
+
+def main(argv):
+    if argv[:1] == ["--ensure"]:
+        rest = argv[1:]
+        open_browser = "--open" in rest
+        ports = [a for a in rest if a != "--open"]
+        ensure(int(ports[0]) if ports else 18900, open_browser)
+        return
+    port = int(argv[0]) if argv else 18900
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=NOTIFIER.run, daemon=True).start()
+    print(f"factory dashboard: http://localhost:{port}/", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,5 +1,49 @@
-.factory/
-__pycache__/
-*.pyc
+# シークレット類
 .env
 .env.*
+**/secrets/
+**/*.pem
+**/*.key
+*.credentials.json
+
+# OS / エディタ
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Claude Code のローカル設定（共有しないもの）
+.claude/settings.local.json
+
+
+# repos/ の symlink は各自環境のパスなのでコミットしない
+repos/*
+!repos/.gitkeep
+
+# MCP serena のローカル作業メタデータ
+.serena/
+
+# 作業中のドキュメント（DD・plan・台帳・プロトタイプの操作マニュアル等）はコミットしない。
+# 残したい学びは work を閉じるときに notes/*/investigations/ か domain/ に書き出す（そちらはコミットする）
+notes/sample-product/design-docs/*
+!notes/sample-product/design-docs/.gitkeep
+notes/sample-secondary/design-docs/*
+!notes/sample-secondary/design-docs/.gitkeep
+notes/sample-board/design-docs/*
+!notes/sample-board/design-docs/.gitkeep
+
+# notes の大掃除（.github/workflows/notes-cleanup.yml）が作業中に置くファイル
+.notes-cleanup-summary.md
+.notes-cleanup-changed.txt
+# factory の改善 PR（.github/workflows/factory-improve.yml）が作業中に置くファイル
+.factory-improve-issue.md
+.factory-improve-summary.md
+
+# scripts/dev/wt.sh の状態（スロット・PID・ログ）
+.dev/
+
+# Python のキャッシュ
+__pycache__/
+
+# 一時的に作ったプロトタイプ（デザイン案のモックなど）。プロトタイプを作る道具は scripts/manual/・scripts/prototype-kit/ にあり、コミットする
+/prototype/

@@ -1,0 +1,7 @@
+version: 1
+products:
+  - name: sample-product-agentic-coding-workspace-template
+    description: sample-product のエージェントベース実装フロー用の個人ワークスペースのテンプレート
+    status: active
+    contacts: ["@example-maintainer"]
+    dependencies: []

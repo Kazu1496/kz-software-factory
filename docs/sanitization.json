@@ -1,0 +1,21 @@
+{
+  "scope": "full restored source",
+  "files_reviewed": 373,
+  "historical_ticket_ids_replaced": 24,
+  "historical_note_paths_replaced": 13,
+  "kept": [
+    "engine",
+    "dashboard",
+    "gates",
+    "regression tests",
+    "integration extension points"
+  ],
+  "replaced": [
+    "company and product names",
+    "private destinations",
+    "workflow field identifiers",
+    "business policy prose",
+    "historical ticket and PR references",
+    "product knowledge and incident narratives"
+  ]
+}

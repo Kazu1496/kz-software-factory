@@ -1,3 +1,7 @@
-# 共通手順
+共通のプロジェクト規約は [CLAUDE.md](./CLAUDE.md) を読む。
 
-README.md の手順と利用先の規約に従う。会社の非公開資料や実在するプロダクトの設定をこの配布リポジトリへ登録しない。作業範囲と検証コマンドを人と合意する。実装とレビューを別セッションに分け、人の承認を捏造しない。外部への投稿や push は明示的な依頼がある場合だけ行う。
+Codex では [factory/runtimes/codex.md](./factory/runtimes/codex.md) の実行アダプターを適用する。
+入口は `.agents/skills/`。設計は `$factory-design`、実装は別セッションの `$factory run <job>`、PR レビューは `$pr-review`。
+Claude 用の設定・hook・モデル名はそのまま Codex に適用しない。実装と検証は独立したワーカーに分ける。
+
+macOS と Windows (WSL2) で同じ Unix エンジンを使う。セットアップ・制約は [docs/codex.md](./docs/codex.md)。

@@ -1,0 +1,127 @@
+# PR がマージされるたびに notes（知識）を大掃除し、結果を PR にする。
+# 知識が増え続けると、エージェントが読む量と古い記述が増えて答えの精度が落ちるため。
+# 掃除の中身は .claude/skills/notes-cleanup/SKILL.md、量の測り方は scripts/harness/notes-size.py。
+#
+# 必要なシークレット:
+#   OPENAI_API_KEY: Codex automation credential (opt-in)
+#   NOTES_CLEANUP_TOKEN（任意）: PR を作るトークン。GITHUB_TOKEN で作った PR では他のワークフロー
+#     （gitleaks などの必須チェック）が動かないため、contents / pull-requests に書ける fine-grained PAT
+#     か GitHub App のトークンを入れる。無ければ GITHUB_TOKEN で作る
+name: notes-cleanup
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  # 手で動かす（設定の確認や、まとめて掃除したいとき）
+  workflow_dispatch:
+
+concurrency:
+  group: notes-cleanup
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  CLEANUP_BRANCH: chore/notes-cleanup
+
+jobs:
+  cleanup:
+    # 大掃除の PR 自身のマージでは動かさない（無限に続くのを防ぐ）
+    if: >-
+      vars.FACTORY_AUTOMATION_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true && github.event.pull_request.head.ref != 'chore/notes-cleanup'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.NOTES_CLEANUP_TOKEN || github.token }}
+
+      - name: 掃除の前の量を測る
+        run: scripts/harness/notes-size.py --markdown > "$RUNNER_TEMP/before.md" || true
+
+      - name: マージされた PR で変わった notes を控える
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          : > .notes-cleanup-changed.txt
+          [ -n "$PR" ] && { gh pr diff "$PR" --name-only | grep '^notes/' > .notes-cleanup-changed.txt || true; }
+          echo "--- この PR で変わった notes"; cat .notes-cleanup-changed.txt
+
+      - name: 大掃除する
+        uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          model: gpt-6-astra
+          sandbox: workspace-write
+          prompt: |
+            .claude/skills/notes-cleanup/SKILL.md を読み、そのとおりに notes を大掃除してください。
+            きっかけ: ${{ github.event.pull_request.number && format('PR #{0} のマージ', github.event.pull_request.number) || '手動の実行（notes 全体を見る）' }}。
+            この PR で変わった notes の一覧はリポのルートの .notes-cleanup-changed.txt にあります（空なら notes の変更なし）。新しく入った記述と既存の記述の重複を特に見てください。
+            notes/ の外は変更しないでください。コミット・push・PR の作成はしないでください（このあとのステップが行います）。
+
+      - name: notes の外を変えていないか確かめる
+        id: guard
+        run: |
+          # .notes-cleanup-*.md / .txt は .gitignore で除外している
+          git add -A
+          changed=$(git diff --cached --name-only)
+          if [ -z "$changed" ]; then
+            echo "変更なし。PR は作らない"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          outside=$(echo "$changed" | grep -v '^notes/' || true)
+          workdocs=$(echo "$changed" | grep '^notes/[^/]*/design-docs/' || true)
+          if [ -n "$outside$workdocs" ]; then
+            echo "::error::notes/ の外か design-docs を変更している:"; echo "$outside$workdocs"
+            exit 1
+          fi
+          echo "$changed"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: 掃除の後の量を測る
+        if: steps.guard.outputs.changed == 'true'
+        run: scripts/harness/notes-size.py --markdown > "$RUNNER_TEMP/after.md" || true
+
+      - name: PR を作る
+        if: steps.guard.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.NOTES_CLEANUP_TOKEN || github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$CLEANUP_BRANCH"
+          if [ -n "$PR" ]; then TRIGGER="#$PR のマージ後"; else TRIGGER="手動実行"; fi
+          git commit -q -m "notes を大掃除する（$TRIGGER）"
+          git push -f origin "$CLEANUP_BRANCH"
+
+          {
+            echo "notes を大掃除しました（きっかけ: $TRIGGER。手順は \`.claude/skills/notes-cleanup/SKILL.md\`）。事実は変えず、重複・終わった調査・コードで分かることを減らしています。"
+            echo
+            if [ -f .notes-cleanup-summary.md ]; then cat .notes-cleanup-summary.md; else echo "（要約は出ていません。差分を見てください）"; fi
+            echo
+            echo "## 量（\`scripts/harness/notes-size.py\`）"
+            echo
+            echo "### 前"; echo; cat "$RUNNER_TEMP/before.md"
+            echo
+            echo "### 後"; echo; cat "$RUNNER_TEMP/after.md"
+            echo
+            echo "---"
+            echo "マージ前に、消えた記述が別の場所に残っているか（または消してよいものか）を見てください。このブランチは次の大掃除で作り直されます。"
+          } > "$RUNNER_TEMP/body.md"
+
+          if gh pr view "$CLEANUP_BRANCH" --json state -q .state 2>/dev/null | grep -q OPEN; then
+            gh pr edit "$CLEANUP_BRANCH" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base master --head "$CLEANUP_BRANCH" \
+              --title "notes を大掃除する（$TRIGGER）" --body-file "$RUNNER_TEMP/body.md"
+          fi

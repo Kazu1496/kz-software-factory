@@ -1,0 +1,2097 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<script>
+  // 閲覧者が選んだテーマを描画の前に当てる (後から当てると一瞬もう一方の色で表示される)
+  try {
+    var savedTheme = localStorage.getItem("prp-theme");
+    if (savedTheme === "light" || savedTheme === "dark") document.documentElement.dataset.theme = savedTheme;
+  } catch (e) { /* 覚えていなければ OS の設定に従うだけ */ }
+</script>
+<style>
+/* 色の意味: --mark (青) は人が付けた印と人が書く欄。--ai (紫) は AI が書いたもの (指摘・説明)。
+   差分の追加・削除は背景と記号だけで示し、コードの色 (シンタックスハイライト) は全行同じ規則で付ける。
+   バッジの色は PR に投稿する TextBlaze のバッジ (shields.io) に合わせる */
+/* GitHub (Primer) の配色に合わせる */
+:root{
+  --ground:#ffffff; --surface:#ffffff; --surface-2:#f6f8fa; --surface-3:#eff2f5;
+  --ink:#1f2328; --ink-2:#3d444d; --ink-3:#59636e;
+  --line:#d1d9e0; --line-strong:#b7bfc8;
+  --mark:#0969da; --mark-soft:#ddf4ff;
+  --ai:#8250df; --ai-soft:#fbefff;
+  --warn:#9a6700; --warn-soft:#fff8c5; --warn-line:#d4a72c;
+  --add:#1a7f37; --add-bg:#e6ffec; --add-gutter:#ccffd8;
+  --del:#d1242f; --del-bg:#ffebe9; --del-gutter:#ffd7d5;
+  --hunk-bg:#ddf4ff; --hunk-ink:#59636e;
+  --hover:rgba(31,35,40,.05);
+  --tab-line:#fd8c73; --btn-bg:#f6f8fa; --btn-line:#d1d9e0;
+  --primary:#1f883d; --primary-ink:#ffffff;
+  --shadow:none; --radius:6px;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans","Hiragino Sans","Hiragino Kaku Gothic ProN",Helvetica,Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  --display:var(--sans);
+  --top-h:48px;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --ground:#0d1117; --surface:#0d1117; --surface-2:#151b23; --surface-3:#212830;
+    --ink:#f0f6fc; --ink-2:#d1d7e0; --ink-3:#9198a1;
+    --line:#3d444d; --line-strong:#4f5862;
+    --mark:#4493f8; --mark-soft:#121d2f;
+    --ai:#ab7df8; --ai-soft:#211a33;
+    --warn:#d29922; --warn-soft:#272115; --warn-line:#9e6a03;
+    --add:#3fb950; --add-bg:#12261e; --add-gutter:#1b4721;
+    --del:#f85149; --del-bg:#25171c; --del-gutter:#542426;
+    --hunk-bg:#121d2f; --hunk-ink:#9198a1;
+    --hover:rgba(240,246,252,.05);
+    --tab-line:#f78166; --btn-bg:#212830; --btn-line:#3d444d;
+    --primary:#238636; --primary-ink:#ffffff;
+  }
+}
+:root[data-theme="dark"]{
+  --ground:#0d1117; --surface:#0d1117; --surface-2:#151b23; --surface-3:#212830;
+  --ink:#f0f6fc; --ink-2:#d1d7e0; --ink-3:#9198a1;
+  --line:#3d444d; --line-strong:#4f5862;
+  --mark:#4493f8; --mark-soft:#121d2f;
+  --ai:#ab7df8; --ai-soft:#211a33;
+  --warn:#d29922; --warn-soft:#272115; --warn-line:#9e6a03;
+  --add:#3fb950; --add-bg:#12261e; --add-gutter:#1b4721;
+  --del:#f85149; --del-bg:#25171c; --del-gutter:#542426;
+  --hunk-bg:#121d2f; --hunk-ink:#9198a1;
+  --hover:rgba(240,246,252,.05);
+  --tab-line:#f78166; --btn-bg:#212830; --btn-line:#3d444d;
+  --primary:#238636; --primary-ink:#ffffff;
+}
+:root[data-theme="light"]{color-scheme:light}
+:root[data-theme="dark"]{color-scheme:dark}
+
+*{box-sizing:border-box}
+html{color-scheme:light dark; scroll-padding-top:calc(var(--top-h) + 8px)}
+[hidden]{display:none!important}
+img{max-width:100%}
+body{
+  background:var(--ground); color:var(--ink); margin:0;
+  font-family:var(--sans);
+  font-size:14px; line-height:1.6; -webkit-font-smoothing:antialiased;
+}
+code,pre,.mono{font-family:var(--mono)}
+a{color:var(--ink); text-decoration-color:var(--line-strong); text-decoration-thickness:1px; text-underline-offset:3px}
+a:hover{text-decoration-color:currentColor}
+:focus-visible{outline:2px solid var(--ink); outline-offset:2px}
+kbd{font-family:var(--mono); font-size:11.5px; padding:0 5px; border:1px solid var(--line-strong); border-bottom-width:2px; border-radius:4px; background:var(--surface); color:var(--ink-2)}
+p{margin:.6em 0}
+.note{font-size:13.5px; color:var(--ink-2)}
+
+/* --- PR の見出しと段階のタブ (GitHub の PR 画面の形)。タブだけを上に固定する --- */
+.prhead{padding:24px 32px 0; background:var(--ground)}
+.prhead h1{font-size:28px; font-weight:400; line-height:1.3; margin:0 0 10px; text-wrap:pretty}
+.prhead h1 .num{color:var(--ink-3); font-weight:300}
+.prmeta{display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap; padding:0 0 16px}
+.prmeta .meta{display:flex; flex-wrap:wrap; gap:4px 16px; margin:0; font-size:13px; color:var(--ink-3); flex:1 1 auto}
+.prmeta .meta div{display:flex; gap:6px; align-items:baseline}
+.prmeta .meta dd{margin:0; color:var(--ink); font-weight:500; font-variant-numeric:tabular-nums}
+.prmeta .meta .plus{color:var(--add)} .prmeta .meta .minus{color:var(--del)}
+.tabs{
+  position:sticky; top:0; z-index:40; display:flex; gap:8px; padding:0 32px; overflow-x:auto;
+  background:var(--ground); border-bottom:1px solid var(--line);
+}
+.tabs button{
+  position:relative; font:inherit; font-size:14px; line-height:30px; padding:8px 8px; margin:0; border:0; border-radius:0;
+  background:none; color:var(--ink); cursor:pointer; display:inline-flex; gap:8px; align-items:center; white-space:nowrap;
+}
+.tabs button > span.lbl{padding:0 8px; border-radius:6px}
+.tabs button:hover > span.lbl{background:var(--hover)}
+.tabs button[aria-selected="true"]{font-weight:600}
+.tabs button[aria-selected="true"]::after{content:""; position:absolute; left:8px; right:8px; bottom:-1px; height:2px; border-radius:6px; background:var(--tab-line)}
+.tabs .cnt{min-width:20px; padding:0 6px; border-radius:2em; background:var(--surface-3); color:var(--ink); font-size:12px; font-weight:500; line-height:18px; text-align:center; font-variant-numeric:tabular-nums}
+.tabs .cnt:empty{display:none}
+
+/* --- 段階ごとの画面 --- */
+.view{padding:28px 32px 96px}
+@media (max-width:700px){ .view{padding:20px 14px 72px} }
+.view-head{display:flex; align-items:baseline; gap:8px 20px; flex-wrap:wrap; margin:0 0 20px}
+.view-head h2{font-size:20px; font-weight:600; line-height:1.4; margin:0}
+.view-head .note{margin:0; flex:1 1 360px}
+h2.sub{font-family:var(--display); font-size:16px; font-weight:700; margin:0 0 10px}
+h2.sub .note{font-family:var(--sans); font-weight:400; margin-left:6px}
+
+/* 要件 (build-review-page.py の render_requirements) */
+.goal{font-size:19px; font-weight:500; line-height:1.65; margin:0 0 22px; text-wrap:pretty}
+.req-layout{display:grid; grid-template-columns:minmax(0,1fr) minmax(300px,28%); gap:20px; align-items:start}
+@media (max-width:1100px){ .req-layout{grid-template-columns:1fr} }
+.req-main{display:grid; grid-template-columns:1fr 1fr; gap:12px}
+.req-main > .tbl-wrap{grid-column:1 / -1; margin:0}
+@media (max-width:800px){ .req-main{grid-template-columns:1fr} }
+.req-side{display:flex; flex-direction:column; gap:12px}
+.req-box,.tr-extra{background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:14px 18px; box-shadow:var(--shadow)}
+.tr-extra{background:var(--surface-2); box-shadow:none}
+.req-box h3,.tr-extra h3{font-size:12.5px; font-weight:700; color:var(--ink-2); margin:0 0 8px}
+.req-box ul,.tr-extra ul{margin:0; padding-left:1.2em; font-size:14px; line-height:1.65}
+.req-box li,.tr-extra li{margin:0 0 6px} .req-box li:last-child,.tr-extra li:last-child{margin-bottom:0}
+li.none{list-style:none; margin-left:-1.2em; color:var(--ink-3)}
+.src{display:inline-block; margin-left:6px; padding:0 6px; border-radius:4px; background:var(--surface-3); color:var(--ink-3); font-size:11.5px; line-height:1.7; vertical-align:1px; white-space:nowrap}
+details.quote{background:var(--surface); border:1px solid var(--line); border-radius:var(--radius)}
+details.quote summary{cursor:pointer; padding:10px 16px; font-size:13px; color:var(--ink-2)}
+details.quote blockquote{margin:0; padding:2px 18px 16px; font-size:14px; line-height:1.85}
+
+.tbl-wrap{overflow-x:auto; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); box-shadow:var(--shadow); margin:14px 0}
+table{border-collapse:collapse; width:100%; font-size:14px}
+.req-table{min-width:720px}
+th,td{text-align:left; padding:11px 14px; border-bottom:1px solid var(--line); vertical-align:top; line-height:1.65}
+thead th{font-size:12px; font-weight:500; color:var(--ink-3); background:var(--surface-2)}
+tbody tr:last-child td{border-bottom:none}
+td code{font-size:12px; background:var(--surface-3); padding:1px 6px; border-radius:3px; overflow-wrap:anywhere}
+/* AI が独立に追った列は、人が合意した要件と見分けられるよう地を変える (評価ではなく書き手の区別) */
+.req-table td.ai{background:var(--surface-2)}
+.req-table tr.grp th{background:var(--surface); padding:8px 14px 0; border-bottom:none; font-size:11.5px}
+.req-table tr.grp th.ai{color:var(--ai); border-top:2px solid var(--ai)}
+.req-table th.ai{background:var(--surface-2)}
+.req-table .n{width:3.5ch; font-family:var(--mono); font-size:12.5px; color:var(--ink-3)}
+.req-table td.cond{font-weight:500; width:30%; min-width:220px}
+.req-table td.where{min-width:240px; width:24%}
+.req-table td.ai:not(.where):not(.st):not(.none){min-width:200px}
+.req-table td.where code{display:block; width:fit-content; max-width:100%; margin:0 0 4px; word-break:normal; overflow-wrap:anywhere}
+.req-table td.st{width:180px}
+.req-table td.none{color:var(--ink-3)}
+.req-table .part{display:block; font-size:12.5px; font-weight:500; color:var(--ink-2); margin:0 0 4px}
+.chip{display:inline-block; font-size:12px; font-weight:500; padding:1px 10px; border-radius:999px; white-space:nowrap; border:1px solid var(--line-strong); color:var(--ink-2); background:var(--surface)}
+.tr-note{margin:6px 0 0; font-size:12.5px; color:var(--ink-2)}
+/* 旧形式の要件のときだけ出る、トレースのリスト (render_trace) */
+ol.trace-list{list-style:none; margin:0 0 14px; padding:0; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); overflow:hidden}
+.tr{padding:12px 18px; border-bottom:1px solid var(--line)} .tr:last-child{border-bottom:none}
+.tr-hd{display:flex; gap:12px; align-items:baseline; justify-content:space-between}
+.tr-req{margin:0; font-size:14.5px; font-weight:500}
+.tr dl{display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:6px 0 0; font-size:13px; color:var(--ink-2)}
+.tr dt{color:var(--ink-3)} .tr dd{margin:0}
+.tr code{font-size:12px; background:var(--surface-3); padding:0 5px; border-radius:3px; word-break:break-all}
+.trace{margin-top:28px}
+
+/* 全体像 (build-review-page.py の render_overview)。左に段階の番号と名前、右に中身 */
+.ov{display:flex; flex-direction:column; gap:0}
+.ov-sec{display:grid; grid-template-columns:200px minmax(0,1fr); gap:24px; padding:22px 0; border-top:1px solid var(--line)}
+.ov-sec:first-child{border-top:none; padding-top:4px}
+@media (max-width:900px){ .ov-sec{grid-template-columns:1fr; gap:8px} }
+.ov-h{display:flex; align-items:baseline; gap:10px; margin:0; font-size:15px; font-weight:600}
+.ov-n{display:inline-grid; place-items:center; width:24px; height:24px; border-radius:50%; background:var(--surface-3); color:var(--ink-2); font-size:12px; font-weight:600; flex:none}
+.ov-body > :first-child{margin-top:0}
+.ov-body p{margin:0 0 8px; font-size:14.5px; line-height:1.75}
+.ov-lead{font-size:16px!important}
+.ov-refs{font-size:13px!important; color:var(--ink-3)}
+.ov-refs a{color:var(--mark)}
+.ov-approach{margin:0; padding-left:1.4em; display:flex; flex-direction:column; gap:12px}
+.ov-approach li::marker{color:var(--ink-3); font-weight:600}
+.ov-approach li p{margin:0 0 4px}
+.ov-steps{display:flex; flex-wrap:wrap; gap:6px}
+.steplink{display:inline-flex; gap:6px; align-items:baseline; padding:1px 10px; border:1px solid var(--line); border-radius:2em; font-size:12.5px; color:var(--ink-2); text-decoration:none; background:var(--surface)}
+.steplink:hover{border-color:var(--mark); color:var(--mark)}
+.steplink .n{font-family:var(--mono); font-size:11.5px; color:var(--ink-3)}
+.ov-alt{margin-top:16px; padding:12px 16px; border-radius:var(--radius); background:var(--surface-2)}
+.ov-alt h4{margin:0 0 6px; font-size:12.5px; color:var(--ink-2)}
+.ov-alt ul{margin:0; padding-left:1.2em; font-size:14px}
+.ov-fig{margin:0 0 20px}
+.ov-fig:last-child{margin-bottom:0}
+.ov-fig figcaption{display:flex; gap:10px; align-items:baseline; margin:0 0 8px; font-size:14px; font-weight:600}
+.ov-fig .kind{font-size:12px; font-weight:500; color:var(--ai); border:1px solid var(--line); border-radius:2em; padding:0 8px}
+.legend{display:flex; flex-wrap:wrap; gap:6px 16px; list-style:none; margin:8px 0 0; padding:0; font-size:12.5px; color:var(--ink-2)}
+.legend li{display:inline-flex; align-items:center; gap:6px}
+.legend .hint{color:var(--ink-3)}
+.sw{width:14px; height:14px; border-radius:3px; border:1.5px solid var(--line-strong); background:var(--surface)}
+.sw.added{background:var(--add-bg); border-color:var(--add)}
+.sw.changed{background:var(--warn-soft); border-color:var(--warn)}
+.sw.removed{background:var(--del-bg); border-color:var(--del); border-style:dashed}
+.chg{display:inline-block; font-size:12px; font-weight:500; padding:0 8px; border-radius:2em; border:1px solid var(--line-strong)}
+.chg.add{border-color:var(--add); color:var(--add)} .chg.modify{border-color:var(--warn); color:var(--warn)} .chg.remove{border-color:var(--del); color:var(--del)}
+p.none{color:var(--ink-3)}
+.diagram{background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:16px; overflow-x:auto; box-shadow:var(--shadow)}
+
+.callout{border-left:3px solid var(--warn-line); background:var(--warn-soft); padding:12px 16px; border-radius:0 8px 8px 0; margin:0 0 20px}
+.callout .t{font-size:12px; font-weight:700; color:var(--warn); margin-bottom:2px}
+.callout p{margin:0; font-size:14px}
+
+/* 論点と機械チェック。図のある論点は「文章 | 図」の 2 列、図のないものは複数列に並べて幅を使う */
+.findings-grid,.l1-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(520px,1fr)); gap:16px; align-items:start}
+@media (max-width:700px){ .findings-grid,.l1-grid{grid-template-columns:1fr} }
+.findings-grid > p,.findings-grid > .finding:has(> pre.mermaid, > .diagram){grid-column:1 / -1}
+.findings-grid > p{margin:0}
+.finding{
+  border:1px solid var(--line); border-left-width:4px; border-radius:var(--radius);
+  padding:18px 22px; margin:0; background:var(--surface); box-shadow:var(--shadow); min-width:0;
+}
+.finding:has(> pre.mermaid, > .diagram){display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); column-gap:32px; align-items:start}
+@media (max-width:1100px){ .finding:has(> pre.mermaid, > .diagram){display:block} }
+.finding > *{grid-column:1}
+.finding > h3,.finding > .where{grid-column:1 / -1}
+/* AI が書いた本文の表は幅を決められないので、カードの中で横にスクロールさせる */
+.finding table{display:block; overflow-x:auto; margin:12px 0; border:1px solid var(--line); border-radius:6px}
+.finding th,.finding td{padding:8px 12px}
+.finding td code{white-space:nowrap}
+.finding > pre.mermaid,.finding > .diagram{grid-column:2; grid-row:3 / span 20; margin:4px 0 0; background:var(--surface-2); border:none; border-radius:8px; padding:12px; overflow-x:auto; box-shadow:none}
+.finding > h3{margin:0 0 4px; font-size:16px; font-weight:700; line-height:1.55}
+.finding .where{font-family:var(--mono); font-size:12px; color:var(--ink-3); margin:0 0 10px; overflow-wrap:anywhere}
+.finding p{margin:8px 0; font-size:14.5px}
+.sev{display:inline-block; font-size:11.5px; font-weight:700; padding:1px 8px; border-radius:4px; vertical-align:2px; margin-right:8px; line-height:1.7}
+.bd{display:inline-block; font-family:var(--mono); font-size:11.5px; font-weight:700; padding:0 7px; border-radius:4px; line-height:1.8; color:#fff; vertical-align:1px}
+select.bdsel{font:inherit; font-size:12.5px; font-weight:700; padding:2px 6px; border-radius:6px; border:1px solid transparent; color:#fff}
+.bd-must,select.bdsel.bd-must{background:#e05d44} .bd-ask,select.bdsel.bd-ask{background:#a4a61d} .bd-nits,select.bdsel.bd-nits{background:#97ca00}
+.bd-imo,select.bdsel.bd-imo{background:#fe7d37} .bd-next,select.bdsel.bd-next{background:#8a2be2}
+select.bdsel option{background:var(--surface); color:var(--ink)}
+.finding pre.snippet{margin:12px 0; padding:10px 14px; white-space:pre-wrap; overflow-wrap:anywhere; border-radius:6px; background:var(--surface-2); border:1px solid var(--line); font-size:12.5px; line-height:1.7; color:var(--ink)}
+.finding .fix{margin:12px 0 0; padding:10px 14px; border-radius:6px; background:var(--surface-2)}
+.finding .fix .t{font-size:12px; font-weight:700; color:var(--ink-2); margin-bottom:2px}
+.finding .fix p{margin:0}
+.finding .resp{margin:16px 0 0; padding-top:12px; border-top:1px dashed var(--line-strong)}
+.finding .resp .t{font-size:12px; font-weight:500; color:var(--mark); margin-bottom:6px}
+.finding .resp textarea{min-height:60px}
+
+/* --- ファイル: 読む順番 / 差分 / いま読んでいるファイルのメモ。左右の列は畳める --- */
+.files{display:grid; grid-template-columns:var(--rail-w) minmax(0,1fr) var(--pane-w); --rail-w:220px; --pane-w:320px; padding:0}
+body.no-rail .files{--rail-w:0px} body.no-rail .rail{display:none}
+body.no-pane .files{--pane-w:0px} body.no-pane .pane{display:none}
+@media (max-width:1180px){ .files{--pane-w:0px} .files > .pane{display:none} }
+@media (max-width:860px){ .files{grid-template-columns:1fr} }
+.rail{
+  position:sticky; top:var(--top-h); align-self:start; height:calc(100vh - var(--top-h)); overflow-y:auto;
+  display:flex; flex-direction:column; padding:18px 12px 16px; border-right:1px solid var(--line); background:var(--surface);
+}
+@media (max-width:860px){ .rail{position:static; height:auto; border-right:none; border-bottom:1px solid var(--line)} }
+.rail ol{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:1px}
+.rail a{display:grid; grid-template-columns:22px 1fr auto; gap:8px; align-items:baseline; padding:5px 8px; border-radius:6px; text-decoration:none; color:var(--ink-2); font-size:13px; line-height:1.5}
+.rail a:hover{background:var(--hover); color:var(--ink)}
+.rail a[aria-current="true"]{background:var(--surface-3); color:var(--ink); font-weight:500}
+.rail a .n{font-family:var(--mono); font-size:11.5px; color:var(--ink-3); font-variant-numeric:tabular-nums}
+.rail a .cnt{font-family:var(--mono); font-size:11.5px; font-weight:600; color:var(--mark); font-variant-numeric:tabular-nums}
+.rail a.done .lbl{color:var(--ink-3); text-decoration:line-through; text-decoration-color:var(--line-strong)}
+.rail a.done .n{color:var(--add)}
+.prog{margin:0 8px 10px; font-size:12px; color:var(--ink-3); font-variant-numeric:tabular-nums}
+.prog .track{height:3px; border-radius:2px; background:var(--surface-3); margin-top:5px; overflow:hidden}
+.prog .fill{height:100%; width:0; background:var(--ink-2); transition:width .25s ease}
+.storenote{margin-top:auto; padding:14px 8px 0; font-size:12px; line-height:1.6; color:var(--ink-3)}
+.keys{font-size:12px; color:var(--ink-3); margin:12px 8px 0; line-height:2}
+.fmain{padding:18px 28px 96px; min-width:0}
+@media (max-width:700px){ .fmain{padding:14px 10px 72px} }
+.ftools{display:flex; gap:8px 16px; align-items:center; flex-wrap:wrap; margin:0 0 14px; font-size:12.5px; color:var(--ink-3)}
+.ftools .note{margin:0; flex:1 1 420px}
+.ftools .btn{font-size:12px}
+
+/* --- ファイル --- */
+.file{background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); margin:0 0 28px; scroll-margin-top:var(--top-h); box-shadow:var(--shadow)}
+.file > header{
+  position:sticky; top:var(--top-h); z-index:5;
+  display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; gap:12px; align-items:center;
+  padding:8px 16px; background:var(--surface-2); border-bottom:1px solid var(--line); border-radius:6px 6px 0 0;
+}
+.file .num{font-family:var(--mono); font-size:12px; font-weight:600; color:var(--ink-2); font-variant-numeric:tabular-nums}
+.file .paths{min-width:0}
+.file .paths .lb{font-size:14px; font-weight:700; line-height:1.4}
+.file .paths .p{font-family:var(--mono); font-size:12px; color:var(--ink-2); word-break:break-all; line-height:1.5}
+.file .paths .p .dim{color:var(--ink-3)}
+.file .stat{font-family:var(--mono); font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums}
+.file .stat .plus{color:var(--add)} .file .stat .minus{color:var(--del)}
+.cmtcount{font-size:12px; font-weight:500; white-space:nowrap; color:var(--mark)}
+.file .summary{padding:14px 20px; border-bottom:1px solid var(--line); font-size:14px; line-height:1.8; background:var(--surface)}
+.file .summary::before{content:"この step で変わること"; display:block; font-size:11.5px; font-weight:500; color:var(--ai); margin-bottom:2px}
+.file .summary p{margin:0 0 .5em} .file .summary p:last-child{margin-bottom:0}
+.file .summary .mermaid{background:var(--surface-2); padding:8px; text-align:center; margin-top:8px; border-radius:6px}
+
+pre.diff{margin:0; padding:0 0 8px; overflow-x:auto; font-size:12.5px; line-height:1.7; background:var(--surface); tab-size:4; border-radius:0 0 10px 10px}
+/* 行番号 | 記号 | コード の 3 列。既定は折り返し、rail のチェックで折り返さない表示に切り替える */
+pre.diff .ln{display:grid; grid-template-columns:14.5ch 2ch minmax(0,1fr); padding-right:20px; color:var(--ink)}
+pre.diff .code{white-space:pre-wrap; overflow-wrap:anywhere}
+body.nowrap pre.diff .ln{min-width:max-content; grid-template-columns:14.5ch 2ch max-content}
+body.nowrap pre.diff .code{white-space:pre; overflow-wrap:normal}
+/* 行番号は横スクロールしても見えるよう左に固定する。textContent に混ぜるとコピーに番号が入るので疑似要素で出す */
+pre.diff .ln::before{
+  content:attr(data-g); position:sticky; left:0; z-index:1; padding-right:1ch; margin-right:1ch;
+  text-align:right; white-space:pre; color:var(--ink-3); background:var(--surface-2); border-right:1px solid var(--line);
+  user-select:none; -webkit-user-select:none;
+}
+pre.diff .sg{color:var(--ink-3); user-select:none; -webkit-user-select:none}
+pre.diff .ln.a::before,pre.diff .ln.d::before{color:var(--ink-2)}
+pre.diff .ln.a{background:var(--add-bg)} pre.diff .ln.a::before{background:var(--add-gutter)} pre.diff .ln.a .sg{color:var(--add); font-weight:600}
+pre.diff .ln.d{background:var(--del-bg)} pre.diff .ln.d::before{background:var(--del-gutter)} pre.diff .ln.d .sg{color:var(--del); font-weight:600}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]) pre.diff .tk{color:var(--shiki-dark)!important} }
+:root[data-theme="dark"] pre.diff .tk{color:var(--shiki-dark)!important}
+pre.diff .ln.h{color:var(--hunk-ink); background:var(--hunk-bg); font-size:11.5px; padding-top:3px; padding-bottom:3px; border-top:1px solid var(--line); border-bottom:1px solid var(--line)}
+pre.diff .ln.f{
+  font-weight:600; font-size:12.5px; padding:8px 16px; background:var(--surface-3); color:var(--ink);
+  border-bottom:1px solid var(--line); position:sticky; left:0;
+}
+pre.diff .ln.f{display:block}
+pre.diff .ln.f::before{display:none}
+pre.diff .ln.x{display:none}
+pre.diff .ln.m{color:var(--ink-3); font-size:11.5px}
+/* コメントできる行。印は人が付けたものだけ (朱)。既定では何も出さない */
+/* Split 表示 (既定)。左 = 変更前 / 右 = 変更後の 6 列を共有し、各行は subgrid で自分の側の 3 列を使う。
+   行の対応は JS が付ける gridRow で決める (削除行と追加行が同じ行に並ぶ)。文脈行は両側に出すため右側用の複製 (.mir) を持つ */
+pre.diff .mir{display:none}
+body.split pre.diff{display:grid; grid-template-columns:7ch 2ch minmax(0,1fr) 7ch 2ch minmax(0,1fr)}
+body.split.nowrap pre.diff{grid-template-columns:7ch 2ch minmax(max-content,1fr) 7ch 2ch minmax(max-content,1fr)}
+body.split pre.diff .ln{padding-right:0; min-width:0}
+body.split pre.diff .ln.d,body.split pre.diff .ln.a,body.split pre.diff .ln.c{display:grid; grid-template-columns:subgrid}
+body.split pre.diff .ln.d{grid-column:1/4}
+body.split pre.diff .ln.a{grid-column:4/7}
+body.split pre.diff .ln.c,body.split pre.diff .ln.h,body.split pre.diff .ln.f,body.split pre.diff .ln.m{grid-column:1/-1}
+body.split pre.diff .ln::before{position:static; content:attr(data-o)}
+body.split pre.diff .ln.a::before{content:attr(data-n); border-left:1px solid var(--line-strong)}
+body.split pre.diff .ln.c .mir{display:block}
+body.split pre.diff .ln.c .gn2{
+  text-align:right; white-space:pre; padding-right:1ch; margin-right:1ch; color:var(--ink-3); background:var(--surface-2);
+  border-left:1px solid var(--line-strong); border-right:1px solid var(--line); user-select:none; -webkit-user-select:none;
+}
+body.split pre.diff .gn2::before{content:attr(data-n)}
+body.split pre.diff .code{padding-right:12px}
+pre.diff .tgroup{white-space:normal}
+body.split pre.diff .tgroup{grid-column:1/-1; padding-left:16px}
+pre.diff .ln.sel{cursor:pointer}
+pre.diff .ln.sel:hover{box-shadow:inset 0 0 0 9999px var(--hover)}
+pre.diff .ln.sel:hover::before{color:var(--ink)}
+pre.diff .ln.has::before{color:var(--mark); font-weight:600; box-shadow:inset 3px 0 0 var(--mark)}
+
+.seg{display:flex; gap:4px; margin-bottom:8px}
+.seg button{font:inherit; font-size:12.5px; padding:2px 12px; border:1px solid transparent; border-radius:6px; background:none; color:var(--ink-2); cursor:pointer}
+.seg button[aria-pressed="true"]{border-color:var(--line-strong); background:var(--surface); color:var(--ink); font-weight:500}
+.viewtoggle{display:flex; gap:4px; padding:8px 16px; border-bottom:1px solid var(--line); background:var(--surface-2); font-size:12.5px}
+.viewtoggle button{font:inherit; padding:2px 12px; border:1px solid transparent; border-radius:6px; background:none; color:var(--ink-2); cursor:pointer}
+.viewtoggle button[aria-pressed="true"]{border-color:var(--line-strong); background:var(--surface); color:var(--ink); font-weight:500}
+.md-view{padding:6px 28px 20px; background:var(--surface); font-size:15px; max-width:80ch}
+.md-view [data-line]{cursor:pointer; border-radius:3px}
+.md-view [data-line]:hover{box-shadow:-8px 0 0 var(--line-strong)}
+.md-view [data-line].has{box-shadow:-8px 0 0 var(--mark)}
+.md-view h1,.md-view h2,.md-view h3,.md-view h4{margin:1.4em 0 .5em; line-height:1.45}
+.md-view h1{font-size:1.45em} .md-view h2{font-size:1.25em; border-bottom:1px solid var(--line); padding-bottom:.2em} .md-view h3{font-size:1.1em}
+.md-view p{margin:.6em 0}
+.md-view table{border-collapse:collapse; margin:.8em 0; font-size:13.5px; display:block; overflow-x:auto; min-width:0}
+.md-view th,.md-view td{border:1px solid var(--line); padding:5px 9px; vertical-align:top}
+.md-view th{background:var(--surface-2)}
+.md-view code{background:var(--surface-3); padding:1px 4px; border-radius:3px; font-size:.88em}
+.md-view pre.code{background:var(--surface-2); padding:10px 14px; overflow-x:auto; font-size:12.5px; border:1px solid var(--line); border-radius:6px}
+.md-view pre.code code{background:none; padding:0}
+.md-view .adm{border-left:4px solid var(--ai); background:var(--ai-soft); padding:6px 14px; margin:.9em 0; border-radius:0 6px 6px 0}
+.md-view .adm.warning{border-color:var(--warn-line); background:var(--warn-soft)}
+.md-view .adm.danger{border-color:var(--del); background:var(--del-bg)}
+.md-view .adm > .adm-t{font-weight:700; margin:.2em 0}
+.md-view .mermaid{background:var(--surface-2); padding:8px; text-align:center}
+.md-view .added{background:var(--add-bg)}
+.md-view .md-file{font-family:var(--mono); font-size:12px; color:var(--ink-3); border-bottom:1px solid var(--line); margin:18px 0 4px}
+
+/* 行コメント欄 (人が書くので朱) */
+.thread{
+  white-space:normal; font-family:var(--sans); font-size:14px; line-height:1.7;
+  margin:6px 20px 10px 16.5ch; padding:10px 12px; max-width:80ch;
+  border:1px solid var(--line-strong); border-left:3px solid var(--mark); border-radius:6px; background:var(--surface);
+}
+.md-view .thread{margin-left:0}
+.thread .hd{display:flex; justify-content:space-between; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:6px; font-size:12px; color:var(--ink-3)}
+.thread .hd .loc{font-family:var(--mono); color:var(--ink-2); word-break:break-all}
+.thread textarea{min-height:64px}
+.thread .acts{display:flex; gap:6px; align-items:center; margin-top:6px; flex-wrap:wrap}
+.thread .acts .del{margin-left:auto; border-color:transparent; background:none; color:var(--ink-3)}
+.thread .acts .del:hover{color:var(--del)}
+/* AI の指摘 (紫)。差分の中では指摘の付いた行の下に開いたまま出す */
+.thread.ai{border-left-color:var(--ai); background:var(--ai-soft)}
+.aibox .top{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px}
+.aibox .who{font-size:11.5px; font-weight:700; color:var(--ai); letter-spacing:.04em}
+.aibox .ttl{font-weight:700; font-size:14.5px; line-height:1.55; flex:1 1 260px}
+.aibox .loc{font-family:var(--mono); font-size:12px; color:var(--ink-3); overflow-wrap:anywhere}
+.aibox a.loc{color:var(--mark); text-decoration:none} .aibox a.loc:hover{text-decoration:underline}
+.aibox details.why{margin:6px 0; font-size:13.5px}
+.aibox details.why summary{cursor:pointer; color:var(--ink-2); font-size:12.5px}
+.aibox details.why > div{padding:6px 0 0}
+.aibox textarea{min-height:90px; font-size:13.5px}
+.aibox .dec{display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:8px}
+.aibox .dec .state{font-size:12px; font-weight:700; color:var(--ink-3)}
+.aibox .dec .acc[aria-pressed="true"]{background:var(--primary); border-color:transparent; color:var(--primary-ink)}
+.aibox .dec .rej[aria-pressed="true"]{background:var(--surface-3); border-color:var(--ink-3)}
+.aibox .dec .reset{margin-left:auto; border-color:transparent; background:none; color:var(--ink-3)}
+.aibox[data-decision="reject"] .ttl,.aibox[data-decision="reject"] textarea{opacity:.55}
+.aibox[data-decision="reject"] .ttl{text-decoration:line-through}
+.aibox[data-decision="accept"]{box-shadow:inset 3px 0 0 var(--primary)}
+pre.diff .ln.aimk::before{box-shadow:inset 3px 0 0 var(--ai); color:var(--ai); font-weight:600}
+/* AI の確信度。1〜2 は人の確認が要るものとして黄色で目立たせる (5 段階: 1 = 確信なし … 5 = コードで裏付けた) */
+.conf{display:inline-flex; align-items:center; gap:2px; font-size:11.5px; font-weight:600; color:var(--ink-3); white-space:nowrap}
+.conf i{display:inline-block; width:6px; height:10px; border-radius:1px; background:var(--line-strong)}
+.conf i.on{background:var(--ai)}
+.conf .t{margin-left:4px}
+.aibox[data-conf="1"] .conf i.on,.aibox[data-conf="2"] .conf i.on{background:var(--warn)}
+.aibox[data-conf="1"] .conf,.aibox[data-conf="2"] .conf{color:var(--warn)}
+.aibox[data-conf="1"],.aibox[data-conf="2"]{border:2px solid var(--warn-line); border-left-width:6px; background:var(--warn-soft)}
+.aibox .lowconf{display:flex; gap:8px; align-items:baseline; margin:2px 0 8px; padding:6px 10px; border-radius:6px; background:var(--surface); border:1px dashed var(--warn-line); font-size:13px; color:var(--ink)}
+.aibox .lowconf b{color:var(--warn); white-space:nowrap}
+.aibox[data-conf="3"] .conf .t{color:var(--ink-2)}
+.aibox .cat{font-size:11.5px; color:var(--ink-3); border:1px solid var(--line); border-radius:999px; padding:0 8px; white-space:nowrap}
+/* 再レビュー: 前回からの変更 */
+.rr-sum{display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:0 0 16px}
+.rr-list{display:flex; flex-direction:column; gap:12px; margin:0 0 28px; padding:0; list-style:none}
+.rr-item{border:1px solid var(--line); border-left:3px solid var(--mark); border-radius:6px; padding:10px 14px; background:var(--surface)}
+.rr-item .hd{display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:12.5px; color:var(--ink-3); margin-bottom:6px}
+.rr-item .hd a{font-family:var(--mono); color:var(--mark); text-decoration:none; overflow-wrap:anywhere}
+.rr-item pre{white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--sans); font-size:13.5px; margin:0; padding:8px 10px; background:var(--surface-2); border-radius:6px}
+.rr-item .reply{margin:8px 0 0 16px; padding-left:10px; border-left:2px solid var(--line-strong)}
+.rr-item .reply .who{font-size:12px; font-weight:600; color:var(--ink-2)}
+.rr-st{white-space:nowrap; font-size:12px; font-weight:600; padding:1px 10px; border-radius:999px; border:1px solid var(--line-strong)}
+.rr-st.changed{color:var(--add); border-color:var(--add)}
+.rr-st.file{color:var(--warn); border-color:var(--warn-line)}
+.rr-st.same{color:var(--del); border-color:var(--del)}
+.rr-st.outdated{color:var(--ink-3)}
+.rr-diff{margin:0 0 20px; border:1px solid var(--line); border-radius:6px; overflow:hidden}
+.rr-diff h4{margin:0; padding:6px 12px; font-family:var(--mono); font-size:12.5px; background:var(--surface-2); border-bottom:1px solid var(--line); overflow-wrap:anywhere}
+.rr-diff pre{margin:0; padding:6px 0; font-family:var(--mono); font-size:12.5px; line-height:1.6; overflow-x:auto}
+.rr-diff pre span{display:block; padding:0 12px; white-space:pre}
+.rr-diff .a{background:var(--add-bg)} .rr-diff .d{background:var(--del-bg)} .rr-diff .h{background:var(--hunk-bg); color:var(--hunk-ink)}
+.ai-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(520px,1fr)); gap:16px; align-items:start}
+.ai-grid .finding{border-left-color:var(--ai)}
+.ai-filter{display:flex; gap:6px; flex-wrap:wrap; margin:0 0 16px}
+.submit-layout{display:grid; grid-template-columns:minmax(0,340px) minmax(0,1fr); gap:28px; align-items:start}
+.submit-form fieldset{border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin:0 0 14px}
+.submit-form legend{font-size:12.5px; font-weight:700; color:var(--ink-2); padding:0 4px}
+.submit-form label.rad{display:flex; gap:8px; align-items:baseline; font-size:13.5px; padding:3px 0; cursor:pointer}
+.submit-form label.rad small{color:var(--ink-3)}
+.submit-form textarea{min-height:140px}
+.preview h3{font-size:14px; margin:18px 0 8px} .preview h3:first-child{margin-top:0}
+.preview ol{margin:0; padding-left:1.6em; display:flex; flex-direction:column; gap:10px}
+.preview li .loc{font-family:var(--mono); font-size:12px; color:var(--ink-3)}
+.preview li .src{font-size:11.5px; color:var(--ink-3); margin-left:6px}
+.preview li pre{white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--sans); font-size:13.5px; margin:4px 0 0; padding:8px 10px; background:var(--surface-2); border-radius:6px}
+.preview .warn{border-left:3px solid var(--warn-line); background:var(--warn-soft); padding:8px 12px; border-radius:0 6px 6px 0; font-size:13.5px}
+.post-box{border-top:1px solid var(--line); padding-top:14px}
+.post-box .btn{width:100%; padding:10px 14px; font-size:14px}
+.post-msg{font-size:13px; margin:8px 0 0; color:var(--ink-2)}
+.head-bar{position:sticky; top:0; z-index:50; background:#fff4d6; color:#5c4300; border-bottom:1px solid #e0b84a; padding:10px 16px; font-size:13.5px}
+.post-msg.err{color:#c62828}
+.post-msg a{word-break:break-all}
+.stale-list{list-style:none; margin:8px 0 0; padding:0; font-size:13px}
+.stale-list li{border:1px solid var(--line); border-radius:6px; padding:8px 10px; margin-top:6px}
+.stale-list .loc{font-family:var(--mono); font-size:12px; color:var(--ink-3); margin-left:4px}
+.stale-list .why{color:#c62828; font-size:12px; margin:2px 0 0}
+.stale-list pre{white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--sans); font-size:13px; margin:4px 0; padding:6px 8px; background:var(--surface-2); border-radius:6px}
+.stale-list .btn{width:auto; padding:4px 10px; font-size:12.5px}
+@media (max-width:900px){ .submit-layout{grid-template-columns:1fr} .ai-grid{grid-template-columns:1fr} }
+.btn{
+  font:inherit; font-size:13px; font-weight:500; line-height:20px; padding:4px 12px; border-radius:6px; cursor:pointer;
+  border:1px solid var(--btn-line); background:var(--btn-bg); color:var(--ink);
+}
+.btn:hover{background:var(--surface-3)}
+.btn.primary{background:var(--primary); border-color:rgba(31,35,40,.15); color:var(--primary-ink)}
+.btn.primary:hover{filter:brightness(1.07); background:var(--primary)}
+.btn:disabled{opacity:.5; cursor:not-allowed}
+
+textarea{
+  width:100%; min-height:96px; resize:vertical; padding:10px 12px; border-radius:6px;
+  border:1px solid var(--line-strong); background:var(--surface); color:var(--ink);
+  font-family:var(--sans); font-size:14px; line-height:1.75;
+}
+textarea:focus{outline:2px solid var(--mark); outline-offset:-1px; border-color:transparent}
+textarea::placeholder{color:var(--ink-3)}
+textarea:disabled{background:var(--surface-2)}
+label.chk{display:inline-flex; align-items:center; gap:7px; font-size:13px; color:var(--ink-2); cursor:pointer; user-select:none}
+label.chk input{width:16px; height:16px; accent-color:var(--ink); cursor:pointer}
+.saved{font-size:11.5px; color:var(--ink-3); min-height:1em}
+.saved.err{color:var(--del); font-weight:500}
+
+/* --- 右: いま読んでいるファイル --- */
+.pane{
+  position:sticky; top:var(--top-h); align-self:start; height:calc(100vh - var(--top-h)); overflow-y:auto;
+  display:flex; flex-direction:column; gap:16px; padding:20px 18px;
+  border-left:1px solid var(--line); background:var(--surface);
+}
+.pane .cap{font-size:11.5px; font-weight:500; color:var(--ink-3); margin:0 0 4px; letter-spacing:.04em}
+.qs{margin:0; padding-left:1.4em; font-size:13.5px; line-height:1.65; display:flex; flex-direction:column; gap:6px}
+.qs li::marker{font-family:var(--mono); font-size:12px; color:var(--ink-3)}
+.qblock{padding:14px 16px; border-radius:8px; background:var(--surface-2)}
+/* 幅が狭いときは問いを 1 回だけ、ファイル群の前に出す */
+.fmain > .qblock{margin:0 0 20px}
+.idle{font-size:13px; color:var(--ink-3)}
+.panel{display:flex; flex-direction:column; gap:8px}
+.panel .ttl{font-size:14px; font-weight:700; line-height:1.45}
+.panel .ttl .n{font-family:var(--mono); font-size:12px; color:var(--ink-3); margin-right:6px; font-weight:500}
+.panel textarea{min-height:200px}
+.panel .rowfoot{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap}
+.panel .saved{order:3; flex-basis:100%}
+.file > .panel{padding:14px 16px; border-top:1px solid var(--line); background:var(--surface-2); border-radius:0 0 10px 10px}
+.file > .panel .ttl{display:none}
+.file > .panel textarea{min-height:90px}
+
+footer.end{margin-top:40px; padding-top:20px; border-top:1px solid var(--line-strong); font-size:14px; color:var(--ink-2)}
+footer.end h2{font-size:16px; margin:0 0 6px; color:var(--ink)}
+.bar{
+  position:sticky; top:0; z-index:50; margin:0; padding:10px 20px; max-width:none;
+  background:var(--del-bg); color:var(--del); border-bottom:1px solid var(--del); font-size:13.5px; font-weight:700;
+}
+.bar .cmd{font-family:var(--mono); font-weight:400; font-size:12.5px}
+@media (prefers-reduced-motion:reduce){ *{transition:none!important; animation:none!important} html{scroll-behavior:auto} }
+</style>
+</head>
+<body>
+
+<p class="bar" id="bar" hidden></p>
+
+<header class="prhead">
+  <h1><span class="t">{{H1}}</span> <span class="num">{{EYEBROW}}</span></h1>
+  <div class="prmeta">
+    <dl class="meta">
+      <div><dt>author</dt><dd>{{AUTHOR}}</dd></div>
+      <div><dt>base</dt><dd class="mono">{{BASE}}</dd></div>
+      <div><dt>diff</dt><dd><span class="plus">+{{ADDITIONS}}</span> <span class="minus">−{{DELETIONS}}</span></dd></div>
+      <div><dt>files</dt><dd>{{FILE_COUNT}}</dd></div>
+    </dl>
+    <button type="button" class="btn" id="themeBtn">テーマ: 自動</button>
+    <a class="btn" href="{{PR_URL}}" target="_blank" rel="noopener">GitHub で開く</a>
+  </div>
+</header>
+<nav class="tabs" role="tablist" aria-label="レビューの段階">
+  <button type="button" role="tab" data-tab="req" aria-selected="false"><span class="lbl">要件</span></button>
+  <button type="button" role="tab" data-tab="overview" aria-selected="false"><span class="lbl">全体像</span></button>
+  <button type="button" role="tab" data-tab="rereview" aria-selected="false" hidden><span class="lbl">前回から</span><span class="cnt" id="cntRr"></span></button>
+  <button type="button" role="tab" data-tab="ai" aria-selected="false"><span class="lbl">AI の指摘</span><span class="cnt" id="cntAi"></span></button>
+  <button type="button" role="tab" data-tab="files" aria-selected="false"><span class="lbl">ファイル</span><span class="cnt" id="cntFiles"></span></button>
+  <button type="button" role="tab" data-tab="submit" aria-selected="false"><span class="lbl">投稿</span><span class="cnt" id="cntSubmit"></span></button>
+</nav>
+
+<section class="view" data-tab="req" role="tabpanel" hidden>
+  <div class="view-head"><h2>合意している要件</h2></div>
+  <div class="callout" {{AUTHOR_ASKS_HIDDEN}}>
+    <div class="t">作者がレビューを求めている点</div>
+    <p>{{AUTHOR_ASKS}}</p>
+  </div>
+  {{REQUIREMENTS}}
+</section>
+
+<section class="view" data-tab="overview" role="tabpanel" hidden>
+  <div class="view-head">
+    <h2>変更の全体像</h2>
+    <p class="note">なぜこの変更が要るのかを先に、何をどう変えたかを後に並べています。step のリンクを押すと、ファイルのタブのその step に移ります。</p>
+  </div>
+  <div class="ov">
+{{OVERVIEW}}
+  </div>
+</section>
+
+<section class="view" data-tab="rereview" role="tabpanel" hidden>
+  <div class="view-head">
+    <h2>前回のレビューからの変更</h2>
+    <p class="note">前回レビューした時点（<code id="rrPrev"></code>）から今（<code id="rrHead"></code>）までに変わった分と、前回付けた行コメントがどうなったかです。GitHub を開かなくても、ここで直り具合を確かめられます。新しく指摘する行はファイルのタブでクリックしてください。</p>
+  </div>
+  <p class="callout" id="rrError" hidden></p>
+  <h3>前回のコメントの行方</h3>
+  <div class="rr-sum" id="rrSum"></div>
+  <ol class="rr-list" id="rrList"></ol>
+  <h3>前回からの差分</h3>
+  <div id="rrDiff"></div>
+</section>
+
+<section class="view" data-tab="ai" role="tabpanel" hidden>
+  <div class="view-head">
+    <h2>AI の指摘</h2>
+    <p class="note">確信度の低い（人の目で確かめてほしい）ものから順に並べています。AI が先に読んで出した指摘です。ファイルのタブでは同じ指摘が差分の行の下に出ます（どちらで決めても同じ内容になります）。<b>採用</b>したものだけを投稿します。本文は直してから採用して構いません。</p>
+  </div>
+  <div class="ai-filter seg" role="group" aria-label="表示する指摘">
+    <button type="button" data-filter="all" aria-pressed="true">すべて</button>
+    <button type="button" data-filter="low" aria-pressed="false">要確認（確信度 1〜2）</button>
+    <button type="button" data-filter="todo" aria-pressed="false">未判断</button>
+    <button type="button" data-filter="accept" aria-pressed="false">採用</button>
+    <button type="button" data-filter="reject" aria-pressed="false">不採用</button>
+  </div>
+  <div class="ai-grid" id="aiList"></div>
+  <p class="note" id="aiEmpty" hidden>AI の指摘はありません。</p>
+</section>
+
+<section class="view" data-tab="submit" role="tabpanel" hidden>
+  <div class="view-head">
+    <h2>投稿</h2>
+    <p class="note">右が PR に投稿される内容です。決めたら「PR に投稿する」を押すと、この内容をそのまま PR に投稿します。</p>
+  </div>
+  <div class="submit-layout">
+    <div class="submit-form">
+      <fieldset id="eventSet">
+        <legend>レビューの種類</legend>
+        <label class="rad"><input type="radio" name="event" value="COMMENT" checked><span>Comment<br><small>判断を保留してコメントだけ</small></span></label>
+        <label class="rad"><input type="radio" name="event" value="APPROVE"><span>Approve<br><small>承認する</small></span></label>
+        <label class="rad"><input type="radio" name="event" value="REQUEST_CHANGES"><span>Request changes<br><small>修正を求める</small></span></label>
+        <p class="note" id="selfPrNote" hidden>自分の PR なので Comment だけ選べます（GitHub が自分の PR の Approve / Request changes を受け付けません）。</p>
+      </fieldset>
+      <fieldset id="intentSet" hidden>
+        <legend>このあと（factory）</legend>
+        <label class="rad"><input type="radio" name="intent" value="fix"><span>直してもらう<br><small>投稿したコメントを、この PR のタスクの作り直しに回す</small></span></label>
+        <label class="rad"><input type="radio" name="intent" value="fix_next"><span>next も直してもらう<br><small>next（次回以降）のコメントも、この PR で直す</small></span></label>
+        <label class="rad"><input type="radio" name="intent" value="ok"><span>OK<br><small>この PR は OK。コメントは参考で、次の工程へ進めてよい</small></span></label>
+        <p class="note">Comment は「直してほしい」か「OK」かが factory に伝わらないので、どちらかを選んでから投稿します。Approve は OK、Request changes は直してもらう、として扱います。</p>
+      </fieldset>
+      <fieldset>
+        <legend>全体コメント</legend>
+        <textarea id="summaryBody" placeholder="PR 全体へのコメント（任意・短く）。行に付かない AI の指摘を採用した場合は、この下に続けて投稿します"></textarea>
+        <p class="saved" id="submitSaved"></p>
+      </fieldset>
+      <div class="post-box">
+        <button type="button" class="btn primary" id="postBtn">PR に投稿する</button>
+        <p class="post-msg" id="postMsg"></p>
+        <ul class="stale-list" id="staleList" hidden></ul>
+      </div>
+    </div>
+    <div class="preview" id="preview"></div>
+  </div>
+</section>
+
+<section class="view files" data-tab="files" role="tabpanel" hidden>
+<nav class="rail" aria-label="読む順番">
+  <div class="prog" id="prog"><span id="progText"></span><div class="track"><div class="fill" id="progFill"></div></div></div>
+  <ol id="railList"></ol>
+  <p class="keys"><kbd>j</kbd> <kbd>k</kbd> 次 / 前のファイル<br><kbd>[</kbd> <kbd>]</kbd> 左右の列を畳む</p>
+  <div class="seg" role="group" aria-label="差分のレイアウト">
+    <button type="button" id="layoutSplit" aria-pressed="true">Split</button>
+    <button type="button" id="layoutUnified" aria-pressed="false">Unified</button>
+  </div>
+  <label class="chk"><input type="checkbox" id="wrapToggle" checked>差分を折り返す</label>
+  <p class="storenote" id="storenote">保存先を確認中…</p>
+</nav>
+
+<main class="fmain">
+  <div class="ftools">
+    <button type="button" class="btn" id="toggleRail">読む順番を畳む</button>
+    <p class="note">紫の欄が AI の指摘です（採用 / 不採用を選ぶ）。差分の行をクリックすると、その行に自分のコメントを書けます。Markdown は整形して表示しています（差分に含まれない箇所は GitHub がコメントを受け付けないので押せません）。</p>
+    <button type="button" class="btn" id="togglePane">メモ欄を畳む</button>
+  </div>
+  <div id="files"></div>
+  <footer class="end">
+    <h2>読み終えたら</h2>
+    <p>「投稿」のタブで投稿される内容を確かめ、「PR に投稿する」を押してください。右の列のメモは自分用で、投稿しません。</p>
+    <button type="button" class="btn primary" data-goto="submit">投稿の内容を確かめる</button>
+  </footer>
+</main>
+
+<aside class="pane" aria-label="いま読んでいるファイルのメモ">
+  <div class="qblock" id="qblock">
+    <p class="cap">AI の指摘のほかに、自分で当てる問い</p>
+    <ol class="qs" id="qs"></ol>
+  </div>
+  <p class="idle" id="idle">ファイルを読み始めると、ここにそのファイルの自分用メモ欄が出ます（投稿しません）。PR に書く指摘は差分の行をクリックしてください。</p>
+  <div id="panels"></div>
+</aside>
+</section>
+
+{{DIFF_BLOCKS}}
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<script type="application/json" id="steps">{{STEPS_JSON}}</script>
+<script type="application/json" id="findings">{{FINDINGS_JSON}}</script>
+<script type="application/json" id="page">{{PAGE_JSON}}</script>
+<script type="application/json" id="rereview">{{REREVIEW_JSON}}</script>
+
+<script>
+(function () {
+  "use strict";
+
+  var STEPS = JSON.parse(document.getElementById("steps").textContent);
+  var FINDINGS = JSON.parse(document.getElementById("findings").textContent);
+  var PAGE = JSON.parse(document.getElementById("page").textContent);
+  var BADGES = PAGE.badges;
+
+  var QUESTIONS = [
+    "この変更で壊れる可能性がある既存の呼び出し元はどこか",
+    "この処理が失敗したとき何が起きるか",
+    "半年後にこれを変更する人が誤解しそうな箇所はどこか",
+    "合意した要件に対して、過不足はないか"
+  ];
+
+  var filesEl = document.getElementById("files");
+  var railEl = document.getElementById("railList");
+  var progTextEl = document.getElementById("progText");
+  var progFillEl = document.getElementById("progFill");
+  var storeEl = document.getElementById("storenote");
+  var barEl = document.getElementById("bar");
+  var panelsEl = document.getElementById("panels");
+  var idleEl = document.getElementById("idle");
+  var qblockEl = document.getElementById("qblock");
+  var paneEl = qblockEl.parentNode;
+
+  QUESTIONS.forEach(function (text) {
+    var li = document.createElement("li"); li.textContent = text;
+    document.getElementById("qs").appendChild(li);
+  });
+
+  // 上部のバーは折り返して高さが変わるので、固定位置 (sticky) の基準を実際の高さに合わせる
+  var topEl = document.querySelector(".tabs");
+  function syncTopHeight() { document.documentElement.style.setProperty("--top-h", topEl.offsetHeight + "px"); }
+  new ResizeObserver(syncTopHeight).observe(topEl);
+  syncTopHeight();
+
+  // 行の位置 (ファイル・行番号・どちら側) を diff から復元する。GitHub のレビューコメントに
+  // そのまま渡せる形（side R = 変更後 / L = 変更前）で持つ
+  function renderDiff(pre, text, step) {
+    // ビルド側で "</script" を "<\/script" に逃がしているので戻す
+    text = text.replace(/<\\\/(script)/gi, "</$1");
+    var lines = text.replace(/^\n+/, "").replace(/\s+$/, "").split("\n");
+    var frag = document.createDocumentFragment();
+    var file = null, newLine = 0, oldLine = 0, inHunk = false;
+    // Split 表示の gridRow。thread 欄を行の間に差し込めるよう 1 行ごとに 2 ずつ進める
+    var nextRow = 1, delRows = 0, addRows = 0;
+
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var span = document.createElement("span");
+      var cls = "ln";
+      var pos = null;
+      var c = line.charAt(0);
+      var m;
+      var oldNo = "", newNo = "";
+      var shown = line;
+      var sign = null;
+
+      if ((m = /^diff --git a\/.+? b\/(.+)$/.exec(line)) !== null) {
+        // 1 step に複数ファイルあるときの区切り。1 ファイルならカードの見出しと重複するので隠す
+        file = m[1]; inHunk = false; shown = file;
+        cls += step.names.indexOf(" + ") >= 0 ? " f" : " x";
+      } else if ((m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)) !== null) {
+        oldLine = parseInt(m[1], 10); newLine = parseInt(m[2], 10); inHunk = true; cls += " h";
+      } else if (!inHunk && /^(index |--- |\+\+\+ |old mode|new mode|similarity )/.test(line)) {
+        // hunk の中では見ない。SQL の "-- " を消した行は "--- " で始まる
+        cls += " x";
+      } else if (!inHunk && /^(new file|deleted file|rename |copy |Binary |GIT binary)/.test(line)) {
+        cls += " m";
+      } else if (!inHunk || line === "") {
+        // 空行はファイル間の区切り。diff の文脈行は必ず先頭が " " なので行番号を進めない
+        inHunk = false;
+        cls += " x";
+      } else if (c === "+") {
+        cls += " a"; newNo = newLine; pos = { file: file, line: newLine, side: "R" }; newLine++; sign = "+";
+      } else if (c === "-") {
+        cls += " d"; oldNo = oldLine; pos = { file: file, line: oldLine, side: "L" }; oldLine++; sign = "−";
+      } else if (c === "\\") {
+        cls += " m"; // "\ No newline at end of file"
+      } else {
+        cls += " c"; oldNo = oldLine; newNo = newLine; pos = { file: file, line: newLine, side: "R" }; newLine++; oldLine++; sign = " ";
+      }
+
+      if (pos && pos.file) {
+        cls += " sel";
+        span.dataset.idx = String(i);
+        span.title = pos.file + ":" + pos.line + " — クリックしてコメント";
+        step._pos[i] = { file: pos.file, line: pos.line, side: pos.side, code: line };
+        step._spans[i] = span;
+      }
+      span.className = cls;
+      // 行番号は疑似要素で出す (textContent に混ぜるとコピーや code の保存に番号が入る)
+      span.dataset.g = String(oldNo).padStart(5) + " " + String(newNo).padStart(5);
+      if (file) span.dataset.file = file;
+      span.dataset.o = String(oldNo).padStart(5); span.dataset.n = String(newNo).padStart(5);
+      var sg = document.createElement("span"); sg.className = "sg"; sg.textContent = sign === null ? "" : sign;
+      var code = document.createElement("span"); code.className = "code";
+      code.textContent = sign === null ? (shown === "" ? " " : shown) : (line.slice(1) || " ");
+      // 子の並びは [記号, コード, (文脈行のみ) 右側の行番号・記号・コード]。コードは children[1]
+      span.appendChild(sg); span.appendChild(code);
+      if (sign === " ") {
+        var gn2 = document.createElement("span"); gn2.className = "mir gn2"; gn2.dataset.n = span.dataset.n;
+        var sg2 = sg.cloneNode(true); sg2.classList.add("mir");
+        var code2 = code.cloneNode(true); code2.classList.add("mir");
+        span.appendChild(gn2); span.appendChild(sg2); span.appendChild(code2);
+      }
+      if (cls.split(" ").indexOf("x") < 0) {
+        var row;
+        if (sign === "−") { row = nextRow + 2 * delRows; delRows++; }
+        else if (sign === "+") { row = nextRow + 2 * addRows; addRows++; }
+        else { nextRow += 2 * Math.max(delRows, addRows); delRows = addRows = 0; row = nextRow; nextRow += 2; }
+        span.style.gridRow = String(row);
+      }
+      frag.appendChild(span);
+    }
+    pre.appendChild(frag);
+  }
+
+  // step に含まれる .md は、ビルド時に埋め込んだ head の全文を整形して表示する（.md 以外は差分のまま）。
+  // 整形後のブロック（見出し・段落・表の行・リスト項目）は元の行番号を持ち、差分に含まれる行ならクリックで同じ行コメントを開く
+  function markHas(step, idx, on) {
+    if (step._spans[idx]) step._spans[idx].classList.toggle("has", on);
+    (step._blocks[idx] || []).forEach(function (b) { b.classList.toggle("has", on); });
+  }
+
+  function renderMarkdownView(card, pre, step) {
+    step._blocks = {};
+    if (!step.md || !step.md.length) return;
+    if (typeof marked === "undefined" || typeof DOMPurify === "undefined") return;
+
+    var view = document.createElement("div"); view.className = "md-view";
+    var lineToIdxByFile = {};
+
+    function nl(s) { return (s.match(/\n/g) || []).length; }
+    function html(s) { return DOMPurify.sanitize(s); }
+
+    step.md.forEach(function (doc) {
+      var srcEl = document.getElementById(doc.id);
+      if (!srcEl) return;
+      var srcLines = srcEl.textContent.replace(/<\\\/(script)/gi, "</$1").replace(/^\n/, "").replace(/\n$/, "").split("\n");
+      var lineToIdx = {}, added = {};
+      Object.keys(step._pos).forEach(function (i) {
+        var p = step._pos[i];
+        if (p.side !== "R" || p.file !== doc.file) return;
+        lineToIdx[p.line] = parseInt(i, 10);
+        if (p.code.charAt(0) === "+") added[p.line] = true;
+      });
+      lineToIdxByFile[doc.file] = lineToIdx;
+
+      // [from, to) の行範囲を持つ要素に、コメント先の行と追加行の印を付ける。
+      // コメント先は範囲内で最初に差分に含まれる行（GitHub は差分外の行にコメントできない）
+      function tag(el, from, to) {
+        var target, hasAdd = false;
+        for (var ln = from; ln < Math.max(to, from + 1); ln++) {
+          if (target === undefined && lineToIdx[ln] !== undefined) target = ln;
+          if (added[ln]) hasAdd = true;
+        }
+        if (hasAdd && !doc.isNew) el.classList.add("added");
+        if (target === undefined) return;
+        el.dataset.line = String(target);
+        el.dataset.file = doc.file;
+        var idx = lineToIdx[target];
+        (step._blocks[idx] = step._blocks[idx] || []).push(el);
+      }
+
+      function renderChunk(container, lines, firstLine) {
+        var tokens = marked.lexer(lines.join("\n"));
+        var line = firstLine;
+        tokens.forEach(function (tk) {
+          var at = line;
+          line += nl(tk.raw);
+          if (tk.type === "space") return;
+          var end = at + Math.max(1, nl(tk.raw.replace(/\n+$/, "")) + 1);
+          var wrap = document.createElement("div");
+          if (tk.type === "code" && tk.lang === "mermaid") {
+            var mp = document.createElement("pre"); mp.className = "mermaid"; mp.textContent = tk.text;
+            wrap.appendChild(mp); tag(wrap, at, end);
+          } else if (tk.type === "code") {
+            var cp = document.createElement("pre"); cp.className = "code";
+            var cc = document.createElement("code"); cc.textContent = tk.text; cp.appendChild(cc);
+            wrap.appendChild(cp); tag(wrap, at, end);
+          } else if (tk.type === "table") {
+            wrap.innerHTML = html(marked.parser([tk]));
+            Array.prototype.forEach.call(wrap.querySelectorAll("tr"), function (tr, r) {
+              var ln = r === 0 ? at : at + 1 + r;
+              tag(tr, ln, ln + 1);
+            });
+          } else if (tk.type === "list") {
+            wrap.innerHTML = html(marked.parser([tk]));
+            var lis = wrap.querySelectorAll(":scope > ul > li, :scope > ol > li");
+            var off = at;
+            tk.items.forEach(function (it, k) {
+              var len = nl(it.raw.replace(/\n+$/, "")) + 1;
+              if (lis[k]) tag(lis[k], off, off + len);
+              off += nl(it.raw);
+            });
+          } else {
+            wrap.innerHTML = html(marked.parser([tk]));
+            tag(wrap.firstElementChild || wrap, at, end);
+          }
+          while (wrap.firstChild) container.appendChild(wrap.firstChild);
+        });
+      }
+
+      var section = document.createElement("div"); section.className = "md-doc";
+      if (step.md.length > 1 || step.names.indexOf(" + ") >= 0) {
+        var hd = document.createElement("p"); hd.className = "md-file"; hd.textContent = doc.file;
+        section.appendChild(hd);
+      }
+      // MkDocs の admonition（!!! type "title" + 4 スペース字下げ）は marked が知らないので先に切り出す
+      var chunk = [], chunkStart = 1, i = 0;
+      function flush() { if (chunk.length) renderChunk(section, chunk, chunkStart); chunk = []; }
+      while (i < srcLines.length) {
+        var am = /^(?:!!!|\?\?\?\+?) (\w+)(?: "(.*)")?\s*$/.exec(srcLines[i]);
+        if (!am) { if (!chunk.length) chunkStart = i + 1; chunk.push(srcLines[i]); i++; continue; }
+        flush();
+        var box = document.createElement("div"); box.className = "adm " + am[1];
+        var t = document.createElement("p"); t.className = "adm-t"; t.textContent = am[2] || am[1];
+        box.appendChild(t); tag(t, i + 1, i + 2);
+        var head = i + 1, inner = [];
+        i++;
+        while (i < srcLines.length && (srcLines[i] === "" || /^ {4}/.test(srcLines[i]))) { inner.push(srcLines[i].slice(4)); i++; }
+        while (inner.length && inner[inner.length - 1] === "") { inner.pop(); }
+        renderChunk(box, inner, head + 1);
+        section.appendChild(box);
+      }
+      flush();
+      view.appendChild(section);
+    });
+
+    view.addEventListener("click", function (ev) {
+      var el = ev.target.closest ? ev.target.closest("[data-line]") : null;
+      if (!el || !view.contains(el) || ev.target.closest("a")) return;
+      var sel = window.getSelection();
+      if (sel && String(sel).length > 0) return;
+      var idx = (lineToIdxByFile[el.dataset.file] || {})[parseInt(el.dataset.line, 10)];
+      if (idx !== undefined) openThread(step, idx, true, el);
+    });
+
+    var bar = document.createElement("div"); bar.className = "viewtoggle";
+    var bR = document.createElement("button"); bR.type = "button"; bR.textContent = "整形表示";
+    var bD = document.createElement("button"); bD.type = "button"; bD.textContent = "差分";
+    bar.appendChild(bR); bar.appendChild(bD);
+    // 整形表示では .md の差分行（とそこに開いた欄）だけを隠し、.md 以外の差分は下に残す
+    var mdFiles = {};
+    step.md.forEach(function (doc) { mdFiles[doc.file] = true; });
+    var others = Array.prototype.some.call(pre.querySelectorAll(".ln[data-file]"), function (s) { return !mdFiles[s.dataset.file]; });
+    function show(rendered) {
+      view.hidden = !rendered;
+      Array.prototype.forEach.call(pre.querySelectorAll(".ln[data-file], .tgroup[data-file]"), function (el) {
+        if (mdFiles[el.dataset.file]) el.hidden = rendered;
+      });
+      pre.hidden = rendered && !others;
+      bR.setAttribute("aria-pressed", String(rendered)); bD.setAttribute("aria-pressed", String(!rendered));
+    }
+    bR.addEventListener("click", function () { show(true); });
+    bD.addEventListener("click", function () { show(false); });
+    card.insertBefore(bar, pre);
+    card.insertBefore(view, pre);
+    // AI の指摘は差分の行に出すので、指摘が付いた .md は差分表示で開く
+    show(!step.mdDiffFirst);
+  }
+
+  STEPS.forEach(function (step, idx) {
+    var n = String(idx + 1).padStart(2, "0");
+    var card = document.createElement("section");
+    card.className = "file";
+    card.id = step.id;
+
+    var head = document.createElement("header");
+    var num = document.createElement("span");
+    num.className = "num"; num.textContent = n;
+    var paths = document.createElement("div"); paths.className = "paths";
+    var lb = document.createElement("div"); lb.className = "lb"; lb.textContent = step.label;
+    var p = document.createElement("div"); p.className = "p";
+    var dim = document.createElement("span"); dim.className = "dim"; dim.textContent = step.dir;
+    p.appendChild(dim); p.appendChild(document.createTextNode(step.names));
+    paths.appendChild(lb); paths.appendChild(p);
+    var cmt = document.createElement("span");
+    cmt.className = "cmtcount"; cmt.hidden = true;
+    var stat = document.createElement("div"); stat.className = "stat";
+    var plus = document.createElement("span"); plus.className = "plus"; plus.textContent = "+" + step.add;
+    var minus = document.createElement("span"); minus.className = "minus"; minus.textContent = "−" + step.del;
+    stat.appendChild(plus); stat.appendChild(document.createTextNode(" ")); stat.appendChild(minus);
+    head.appendChild(num); head.appendChild(paths); head.appendChild(cmt); head.appendChild(stat);
+    card.appendChild(head);
+
+    if (step.summary) {
+      // AI が書いた説明 HTML (content.json 由来)。Mermaid は末尾のモジュールが拾う
+      var sum = document.createElement("div"); sum.className = "summary";
+      sum.innerHTML = step.summary;
+      card.appendChild(sum);
+    }
+
+    var pre = document.createElement("pre");
+    pre.className = "diff"; pre.setAttribute("tabindex", "0");
+    step._pos = {}; step._spans = {};
+    var src = document.getElementById(step.diff);
+    renderDiff(pre, src ? src.textContent : "(差分を読み込めませんでした)", step);
+    pre.addEventListener("click", function (ev) {
+      var span = ev.target.closest ? ev.target.closest(".ln.sel") : null;
+      if (!span || !pre.contains(span)) return;
+      // 文字列を選択しただけのクリックでエディタを開かない
+      var sel = window.getSelection();
+      if (sel && String(sel).length > 0) return;
+      openThread(step, parseInt(span.dataset.idx, 10), true);
+    });
+    card.appendChild(pre);
+    step._cmt = cmt;
+    renderMarkdownView(card, pre, step);
+    filesEl.appendChild(card);
+
+    // ファイル単位のメモ。幅が広いときは右の列、狭いときはカードの末尾に置く (placePanels)
+    var panel = document.createElement("div"); panel.className = "panel";
+    var ttl = document.createElement("p"); ttl.className = "cap ttl";
+    var tn = document.createElement("span"); tn.className = "n"; tn.textContent = n;
+    ttl.appendChild(tn); ttl.appendChild(document.createTextNode(step.label));
+    panel.appendChild(ttl);
+
+    var ta = document.createElement("textarea");
+    ta.placeholder = "自分用のメモ（投稿しません。PR に書く指摘は差分の行をクリック）";
+    ta.setAttribute("aria-label", n + " " + step.label + " のメモ");
+    panel.appendChild(ta);
+
+    var foot = document.createElement("div"); foot.className = "rowfoot";
+    var lbl = document.createElement("label"); lbl.className = "chk";
+    var cb = document.createElement("input"); cb.type = "checkbox";
+    lbl.appendChild(cb); lbl.appendChild(document.createTextNode("読み終えた"));
+    var saved = document.createElement("span"); saved.className = "saved";
+    foot.appendChild(lbl);
+    if (idx < STEPS.length - 1) {
+      var next = document.createElement("button"); next.type = "button"; next.className = "btn primary";
+      next.textContent = "読み終えて次へ";
+      next.addEventListener("click", function () {
+        if (!locked && !cb.checked) { cb.checked = true; updateProgress(); saveNote(step); }
+        goTo(idx + 1);
+      });
+      foot.appendChild(next);
+    }
+    foot.appendChild(saved);
+    panel.appendChild(foot);
+
+    var li2 = document.createElement("li");
+    var a = document.createElement("a"); a.href = "#" + step.id;
+    var an = document.createElement("span"); an.className = "n"; an.textContent = n;
+    var al = document.createElement("span"); al.className = "lbl"; al.textContent = step.label;
+    var ac = document.createElement("span"); ac.className = "cnt"; ac.hidden = true;
+    a.appendChild(an); a.appendChild(al); a.appendChild(ac);
+    li2.appendChild(a); railEl.appendChild(li2);
+
+    step._card = card; step._panel = panel;
+    step._ta = ta; step._cb = cb; step._saved = saved; step._link = a; step._cnt = ac;
+  });
+
+  // --- いま読んでいるファイル 00000000-0000-4000-8000-000000000001-------
+  var wideMq = window.matchMedia("(min-width:1181px)");
+  // 右の列を畳んだときも、幅が狭いときと同じくメモ欄をカードの末尾に置く
+  function isWide() { return wideMq.matches && !document.body.classList.contains("no-pane"); }
+  var active = -1;
+
+  function setActive(i) {
+    active = i;
+    STEPS.forEach(function (s, k) {
+      s._link.setAttribute("aria-current", String(k === i));
+      if (isWide()) s._panel.hidden = k !== i;
+    });
+    idleEl.hidden = i >= 0;
+    if (i >= 0) STEPS[i]._link.scrollIntoView({ block: "nearest" });
+  }
+
+  // 右の列で書いている最中は、本文を見返してスクロールしても欄を切り替えない (切り替えるとフォーカスが外れて打鍵が消える)
+  function writingInPane() {
+    var el = document.activeElement;
+    return isWide() && active >= 0 && el && el.tagName === "TEXTAREA" && STEPS[active]._panel.contains(el);
+  }
+
+  function placePanels() {
+    STEPS.forEach(function (s) {
+      if (isWide()) { panelsEl.appendChild(s._panel); }
+      else { s._card.appendChild(s._panel); s._panel.hidden = false; }
+    });
+    if (isWide()) paneEl.insertBefore(qblockEl, paneEl.firstChild);
+    else filesEl.parentNode.insertBefore(qblockEl, filesEl);
+    setActive(active);
+  }
+  // 左右の列の折りたたみ。見た目の好みなので閲覧者のブラウザにだけ覚える
+  function remember(key, value) {
+    try { localStorage.setItem(key, value); } catch (e) { /* 覚えられなくても既定の表示で開くだけ */ }
+  }
+  function recall(key) {
+    try { return localStorage.getItem(key); } catch (e) { return null; }
+  }
+  var railBtn = document.getElementById("toggleRail");
+  var paneBtn = document.getElementById("togglePane");
+  function setCollapsed(cls, on) {
+    document.body.classList.toggle(cls, on);
+    railBtn.textContent = document.body.classList.contains("no-rail") ? "読む順番を出す" : "読む順番を畳む";
+    paneBtn.textContent = document.body.classList.contains("no-pane") ? "メモ欄を右に出す" : "メモ欄を畳む";
+    remember("prp-" + cls, on ? "1" : "");
+  }
+  setCollapsed("no-rail", recall("prp-no-rail") === "1");
+  setCollapsed("no-pane", recall("prp-no-pane") === "1");
+  railBtn.addEventListener("click", function () { setCollapsed("no-rail", !document.body.classList.contains("no-rail")); });
+  paneBtn.addEventListener("click", function () { setCollapsed("no-pane", !document.body.classList.contains("no-pane")); placePanels(); });
+
+  placePanels();
+  wideMq.addEventListener("change", placePanels);
+
+  // 画面の上から 1/3 の帯にかかっているカードを「読んでいるファイル」とみなす
+  var visible = {};
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) { visible[e.target.id] = e.isIntersecting; });
+    if (writingInPane()) return;
+    var found = -1;
+    STEPS.forEach(function (s, k) { if (found < 0 && visible[s.id]) found = k; });
+    // 前提の節を読んでいる間は、まだどのファイルも選ばない。ファイル間の余白ではそのまま
+    if (found >= 0) setActive(found);
+    else if (STEPS.length && STEPS[0]._card.getBoundingClientRect().top > window.innerHeight * 0.34) setActive(-1);
+  }, { rootMargin: "-33% 0px -66% 0px" });
+  STEPS.forEach(function (s) { io.observe(s._card); });
+
+  function goTo(i) {
+    if (i < 0 || i >= STEPS.length) return;
+    var far = Math.abs(STEPS[i]._card.getBoundingClientRect().top) > window.innerHeight * 2;
+    var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    STEPS[i]._card.scrollIntoView({ behavior: far || reduce ? "auto" : "smooth" });
+    setActive(i);
+  }
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    var t = ev.target;
+    if (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT" || t.isContentEditable)) return;
+    var n = parseInt(ev.key, 10);
+    var shown = tabButtons.filter(function (b) { return !b.hidden; });
+    if (n >= 1 && n <= shown.length) { ev.preventDefault(); showTab(shown[n - 1].dataset.tab); return; }
+    if (currentTab !== "files") return;
+    if (ev.key === "j") { ev.preventDefault(); goTo(active < 0 ? 0 : active + 1); }
+    else if (ev.key === "k") { ev.preventDefault(); goTo(active < 0 ? 0 : active - 1); }
+    else if (ev.key === "[") { ev.preventDefault(); railBtn.click(); }
+    else if (ev.key === "]") { ev.preventDefault(); paneBtn.click(); }
+  });
+
+  // 差分のレイアウト。既定は Split。閲覧者の好みなのでブラウザにだけ覚える
+  var layoutBtns = { split: document.getElementById("layoutSplit"), unified: document.getElementById("layoutUnified") };
+  function setLayout(mode) {
+    document.body.classList.toggle("split", mode === "split");
+    Object.keys(layoutBtns).forEach(function (k) { layoutBtns[k].setAttribute("aria-pressed", String(k === mode)); });
+  }
+  Object.keys(layoutBtns).forEach(function (k) {
+    layoutBtns[k].addEventListener("click", function () { setLayout(k); remember("prp-layout", k); });
+  });
+  setLayout(recall("prp-layout") === "unified" ? "unified" : "split");
+
+  var wrapToggle = document.getElementById("wrapToggle");
+  wrapToggle.addEventListener("change", function () { document.body.classList.toggle("nowrap", !wrapToggle.checked); });
+
+  function updateProgress() {
+    var done = 0, total = 0;
+    STEPS.forEach(function (s) {
+      if (s._cb.checked) done++;
+      var n = countFor(s.id);
+      total += n;
+      s._cmt.hidden = n === 0;
+      s._cmt.textContent = "コメント " + n;
+      s._link.classList.toggle("done", s._cb.checked);
+      s._cnt.hidden = n === 0;
+      s._cnt.textContent = String(n);
+    });
+    progTextEl.textContent = done + " / " + STEPS.length + " 読了" + (total ? " · 行コメント " + total : "");
+    progFillEl.style.width = (STEPS.length ? (done / STEPS.length) * 100 : 0) + "%";
+    document.getElementById("cntFiles").textContent = done + "/" + STEPS.length;
+    renderPreview();
+  }
+
+  // --- テーマ (自動 → ライト → ダーク) ---------------------------------
+  var themeBtn = document.getElementById("themeBtn");
+  var THEME_LABEL = { auto: "テーマ: 自動", light: "テーマ: ライト", dark: "テーマ: ダーク" };
+  function currentTheme() { return document.documentElement.dataset.theme || "auto"; }
+  themeBtn.textContent = THEME_LABEL[currentTheme()];
+  themeBtn.addEventListener("click", function () {
+    var next = { auto: "light", light: "dark", dark: "auto" }[currentTheme()];
+    if (next === "auto") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = next;
+    themeBtn.textContent = THEME_LABEL[next];
+    remember("prp-theme", next === "auto" ? "" : next);
+    // 描いた図は色を後から変えられないので、末尾の mermaid のモジュールに描き直させる
+    window.dispatchEvent(new CustomEvent("reviewtheme"));
+  });
+
+  // --- 段階のタブ 00000000-0000-4000-8000-000000000001-------------------
+  var tabButtons = Array.prototype.slice.call(document.querySelectorAll(".tabs [data-tab]"));
+  var views = Array.prototype.slice.call(document.querySelectorAll(".view[data-tab]"));
+  var currentTab = null;
+  var tabScroll = {};
+  var TAB_KEY = "prp-tab:" + location.pathname;
+
+  function tabShown(name) {
+    return tabButtons.some(function (b) { return b.dataset.tab === name && !b.hidden; });
+  }
+
+  function showTab(name) {
+    if (!tabShown(name) || name === currentTab) return;
+    if (currentTab) tabScroll[currentTab] = window.scrollY;
+    currentTab = name;
+    views.forEach(function (v) { v.hidden = v.dataset.tab !== name; });
+    tabButtons.forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.tab === name)); });
+    window.scrollTo(0, tabScroll[name] || 0);
+    remember(TAB_KEY, name);
+    sendEvent("tab", { tab: name });
+    // 隠れていた図は大きさを測れず描けないので、表示したタブの図をここで描く (末尾の mermaid のモジュール)
+    window.dispatchEvent(new CustomEvent("reviewtab", { detail: name }));
+  }
+
+  tabButtons.forEach(function (b) { b.addEventListener("click", function () { showTab(b.dataset.tab); }); });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-goto]"), function (el) {
+    el.addEventListener("click", function (ev) { ev.preventDefault(); showTab(el.dataset.goto); });
+  });
+  // 全体像から step へ: ファイルのタブを開いて、その step のカードまで移る
+  Array.prototype.forEach.call(document.querySelectorAll("a[data-step]"), function (el) {
+    el.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      showTab("files");
+      var i = STEPS.findIndex(function (s) { return s.id === el.dataset.step; });
+      if (i >= 0) goTo(i);
+    });
+  });
+
+  var fileHash = /^#s\d+$/.test(location.hash) && document.getElementById(location.hash.slice(1));
+  var stored = recall(TAB_KEY);
+  showTab(fileHash ? "files" : stored && tabShown(stored) ? stored : "req");
+  if (fileHash) fileHash.scrollIntoView();
+
+  // --- 保存 (serve-review-page.py) 00000000-0000-4000-8000-000000000001---
+  // 保存先はサーバ側の state ファイルだけ。ブラウザに控えを置くと、Claude が読むのは
+  // state ファイルなので「書いたのに投稿されない」が起きうる。単一の保存先を保つ。
+  var pending = {};                            // "<kind>/<id>" -> 再送待ちのレコード
+  var retryTimer = null;
+  var locked = false;                          // サーバに繋がらないときは書かせない
+
+  function pendingCount() { return Object.keys(pending).length; }
+
+  function showBar(html) { barEl.innerHTML = html; barEl.hidden = false; }
+
+  function updateBar() {
+    var n = pendingCount();
+    if (n === 0) { barEl.hidden = true; return; }
+    showBar("保存できていない書き込みが " + n + " 件あります。サーバが動いているか確認してください（"
+      + '<span class="cmd">serve-review-page.py</span>）。再送を続けます。');
+  }
+
+  // 諦めずに再送し続ける。上限を設けて止めると、人はバナーを見落としたまま書き続け、
+  // その分がどこにも残らない
+  function scheduleRetry() {
+    if (retryTimer || pendingCount() === 0) return;
+    retryTimer = setTimeout(function () {
+      retryTimer = null;
+      Object.keys(pending).forEach(function (k) {
+        var p = pending[k];
+        save(p.kind, p.id, p.value, p.el).catch(function () { /* 失敗分は pending に残り次の再送に回る */ });
+      });
+    }, 5000);
+  }
+
+  /** state ファイルへ 1 件書く。value が null なら削除。失敗したら再送キューへ残す。
+   *  el は「保存しました」を出すラベル (任意)。再送で成功したときもここへ反映する */
+  function save(kind, id, value, el) {
+    // 未接続のまま送ると、復帰時に空の値で保存済みの内容を上書きしうる
+    if (locked) return Promise.reject(new Error("review server is not connected"));
+    var key = kind + "/" + id;
+    if (el) { el.textContent = "保存中…"; el.classList.remove("err"); }
+    return fetch("/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: kind, id: id, value: value }),
+    }).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      delete pending[key];
+      updateBar();
+      if (el) el.textContent = "保存しました " + new Date().toLocaleTimeString("ja-JP");
+    }).catch(function (e) {
+      pending[key] = { kind: kind, id: id, value: value, el: el };
+      updateBar();
+      scheduleRetry();
+      if (el) { el.textContent = "保存できていません（再送します）"; el.classList.add("err"); }
+      throw e;
+    });
+  }
+
+  /** サーバが応答しないときは書かせない。書いた内容の保存先がどこにも無い状態を作らないため */
+  function lockInputs(reason) {
+    Array.prototype.forEach.call(document.querySelectorAll("textarea, input:not(#wrapToggle), select, .aibox button, .thread .del"), function (el) {
+      el.disabled = true;
+    });
+    showBar(reason);
+  }
+
+  window.addEventListener("beforeunload", function (ev) {
+    if (pendingCount() > 0) { ev.preventDefault(); ev.returnValue = ""; }
+  });
+
+  // --- 行コメント 00000000-0000-4000-8000-000000000001-------------------
+  var lineComments = {};                       // "<stepId>_<idx>" -> レコード
+  function lineKey(stepId, idx) { return stepId + "_" + idx; }
+  function countFor(stepId) {
+    return Object.keys(lineComments).filter(function (k) {
+      return lineComments[k] && lineComments[k].step === stepId && lineComments[k].text.trim() !== "";
+    }).length;
+  }
+
+  var lineTimers = {};
+  function saveLine(key, record, el) {
+    if (record.text.trim() === "") {
+      delete lineComments[key];
+      return save("lines", key, null, el);
+    }
+    lineComments[key] = record;
+    return save("lines", key, record, el);
+  }
+
+  function openThread(step, idx, focus, anchorEl) {
+    var span = step._spans[idx];
+    var pos = step._pos[idx];
+    if (!span || !pos) return;
+    var key = lineKey(step.id, idx);
+    var anchor = anchorEl || span;
+    // 整形表示と差分の両方から同じ行を開けるので、表示中のカード内で key により既存の欄を探す
+    var boxes = anchor.closest("section.file").querySelectorAll(".thread");
+    var open = Array.prototype.find.call(boxes, function (b) {
+      return b.dataset.key === key && b.offsetParent !== null;
+    });
+    // もう一方の表示に開いたままの欄は、後で閉じると古い内容で保存し直すので外す (値は入力のたびに保存済み)
+    Array.prototype.forEach.call(boxes, function (b) {
+      if (b.dataset.key === key && b !== open) b.remove();
+    });
+    if (open) {
+      if (focus) open.querySelector("textarea").focus();
+      return;
+    }
+
+    var box = document.createElement("div");
+    box.className = "thread";
+    box.dataset.key = key;
+    box.dataset.file = pos.file;
+
+    var hd = document.createElement("div"); hd.className = "hd";
+    var loc = document.createElement("span"); loc.className = "loc";
+    loc.textContent = pos.file + ":" + pos.line + (pos.side === "L" ? " (変更前)" : "");
+    var saved = document.createElement("span"); saved.className = "saved";
+    var sel = badgeSelect((lineComments[key] || {}).badge || "imo");
+    sel.disabled = locked;
+    hd.appendChild(sel); hd.appendChild(loc); hd.appendChild(saved);
+    box.appendChild(hd);
+
+    var ta = document.createElement("textarea");
+    ta.disabled = locked;
+    ta.setAttribute("aria-label", pos.file + " " + pos.line + " 行目へのコメント");
+    ta.placeholder = "この行について PR に書くこと（バッジは投稿時に先頭へ付きます）";
+    ta.value = (lineComments[key] || {}).text || "";
+    box.appendChild(ta);
+
+    var acts = document.createElement("div"); acts.className = "acts";
+    var close = document.createElement("button"); close.type = "button"; close.className = "btn"; close.textContent = "閉じる";
+    var del = document.createElement("button"); del.type = "button"; del.className = "btn del"; del.textContent = "コメントを削除";
+    del.disabled = locked;
+    acts.appendChild(close); acts.appendChild(del);
+    box.appendChild(acts);
+
+    function persist() {
+      var record = {
+        step: step.id, idx: idx, label: step.label,
+        file: pos.file, line: pos.line, side: pos.side, code: pos.code,
+        badge: sel.value, text: ta.value, updatedAt: new Date().toISOString(),
+      };
+      saved.textContent = "保存中…";
+      clearTimeout(lineTimers[key]);
+      lineTimers[key] = setTimeout(function () {
+        saveLine(key, record, saved).catch(function () { /* バナーと欄に出る */ });
+        markHas(step, idx, ta.value.trim() !== "");
+        updateProgress();
+      }, 500);
+    }
+
+    function closeBox() {
+      if (locked) { box.remove(); return; }
+      clearTimeout(lineTimers[key]);
+      Promise.resolve(saveLine(key, {
+        step: step.id, idx: idx, label: step.label,
+        file: pos.file, line: pos.line, side: pos.side, code: pos.code,
+        badge: sel.value, text: ta.value, updatedAt: new Date().toISOString(),
+      })).catch(function () { /* 再送キューに残る */ });
+      markHas(step, idx, ta.value.trim() !== "");
+      box.remove();
+      updateProgress();
+    }
+
+    ta.addEventListener("input", persist);
+    sel.addEventListener("change", function () { sel.className = "bdsel bd-" + sel.value; persist(); });
+    ta.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); closeBox(); }
+    });
+    close.addEventListener("click", closeBox);
+    del.addEventListener("click", function () {
+      clearTimeout(lineTimers[key]);
+      ta.value = "";
+      Promise.resolve(saveLine(key, { text: "" })).catch(function () { /* 同上 */ });
+      markHas(step, idx, false);
+      box.remove();
+      updateProgress();
+    });
+
+    // 表の行・リスト項目に付けるときは、表・リストの外（直後）に出す
+    if (anchor.tagName === "TR" || anchor.tagName === "LI") anchor = anchor.closest("table, ul, ol");
+    // 差分の行には、その行の欄の入れ物 (AI の指摘と同居) へ足す
+    if (anchor.classList.contains("ln")) groupFor(anchor).appendChild(box);
+    else anchor.parentNode.insertBefore(box, anchor.nextSibling);
+    if (focus) { ta.focus(); box.scrollIntoView({ block: "nearest" }); }
+  }
+
+  /** 読み込んだ行コメントを差分側へ反映する（印だけ。本文は行をクリックすると開く） */
+  function paintLineComments() {
+    STEPS.forEach(function (step) {
+      Object.keys(step._spans).forEach(function (idx) {
+        var rec = lineComments[lineKey(step.id, idx)];
+        markHas(step, idx, !!(rec && rec.text.trim() !== ""));
+      });
+    });
+    updateProgress();
+  }
+
+  function apply(step, value) {
+    if (!value) return;
+    if (typeof value.text === "string" && document.activeElement !== step._ta) step._ta.value = value.text;
+    if (typeof value.done === "boolean") step._cb.checked = value.done;
+  }
+
+  var timers = {};
+  function saveNote(step) {
+    var value = { step: step.id, file: step.dir + step.names, text: step._ta.value, done: step._cb.checked, updatedAt: new Date().toISOString() };
+    step._saved.textContent = "保存中…";
+    clearTimeout(timers[step.id]);
+    timers[step.id] = setTimeout(function () {
+      save("notes", step.id, value, step._saved).catch(function () { /* 同上 */ });
+    }, 600);
+  }
+
+  STEPS.forEach(function (s) {
+    s._ta.addEventListener("input", function () { saveNote(s); });
+    s._cb.addEventListener("change", function () { updateProgress(); saveNote(s); });
+  });
+
+  // --- AI の指摘 00000000-0000-4000-8000-000000000001---------------------
+  // 1 つの指摘を「差分の行の下」と「AI の指摘のタブ」の 2 か所に出す。state は 1 つで、どちらで決めても両方に映す
+  var aiState = {};                            // fid -> {fid, decision, badge, text, updatedAt}
+  var aiViews = {};                            // fid -> [表示中の欄]
+  var aiTimers = {};
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function badgeSelect(value) {
+    var sel = el("select", "bdsel bd-" + value);
+    sel.setAttribute("aria-label", "バッジ");
+    Object.keys(BADGES).forEach(function (k) {
+      var o = el("option", null, k + " — " + BADGES[k]); o.value = k; sel.appendChild(o);
+    });
+    sel.value = value;
+    return sel;
+  }
+
+  /** 差分の行の下に置く欄の入れ物。同じ行の AI の指摘と人のコメントを重ねる (Split では行ごとに gridRow を持つため) */
+  function groupFor(span) {
+    var g = span.nextSibling;
+    if (g && g.classList && g.classList.contains("tgroup")) return g;
+    g = el("div", "tgroup");
+    g.dataset.file = span.dataset.file;
+    if (span.style.gridRow) g.style.gridRow = String(parseInt(span.style.gridRow, 10) + 1);
+    span.parentNode.insertBefore(g, span.nextSibling);
+    return g;
+  }
+
+  var CONF_LABEL = { 1: "（確信なし）", 2: "（要確認）", 3: "", 4: "", 5: "（裏付けあり）" };
+
+  function aiRec(f) {
+    return aiState[f.id] || { fid: f.id, decision: null, badge: f.badge, text: f.body };
+  }
+
+  function locText(f) {
+    if (!f.path) return "PR 全体（全体コメントに続けて投稿）";
+    return f.path + ":" + (f.start_line ? f.start_line + "-" : "") + f.line + (f.side === "L" ? "（変更前）" : "");
+  }
+
+  function paintAi(f, v) {
+    var r = aiRec(f);
+    if (document.activeElement !== v.ta) v.ta.value = r.text;
+    v.sel.value = r.badge; v.sel.className = "bdsel bd-" + r.badge;
+    v.box.dataset.decision = r.decision || "";
+    v.acc.setAttribute("aria-pressed", String(r.decision === "accept"));
+    v.rej.setAttribute("aria-pressed", String(r.decision === "reject"));
+    v.state.textContent = r.decision === "accept" ? "採用（投稿する）" : r.decision === "reject" ? "不採用（投稿しない）" : "未判断";
+    v.reset.hidden = r.text === f.body && r.badge === f.badge;
+  }
+  function paintAiAll(f) { (aiViews[f.id] || []).forEach(function (v) { paintAi(f, v); }); }
+
+  function updateAi(f, patch, delay) {
+    var r = Object.assign({}, aiRec(f), patch, { fid: f.id, updatedAt: new Date().toISOString() });
+    aiState[f.id] = r;
+    paintAiAll(f);
+    updateAiCounts();
+    renderPreview();
+    var views = aiViews[f.id] || [];
+    views.forEach(function (v) { v.saved.textContent = "保存中…"; v.saved.classList.remove("err"); });
+    clearTimeout(aiTimers[f.id]);
+    aiTimers[f.id] = setTimeout(function () {
+      save("ai", f.id, r, null).then(function () {
+        views.forEach(function (v) { v.saved.textContent = "保存しました " + new Date().toLocaleTimeString("ja-JP"); });
+      }).catch(function () {
+        views.forEach(function (v) { v.saved.textContent = "保存できていません（再送します）"; v.saved.classList.add("err"); });
+      });
+    }, delay);
+  }
+
+  function buildAiBox(f, inDiff) {
+    var box = el(inDiff ? "div" : "article", inDiff ? "thread ai aibox" : "finding aibox");
+    box.dataset.fid = f.id;
+    if (inDiff) box.dataset.file = f.path;
+
+    var top = el("div", "top");
+    var sel = badgeSelect(f.badge);
+    top.appendChild(el("span", "who", "AI"));
+    top.appendChild(sel);
+    top.appendChild(el("span", "ttl", f.title));
+    var conf = el("span", "conf");
+    conf.title = "AI の確信度 " + f.confidence + " / 5";
+    for (var ci = 1; ci <= 5; ci++) conf.appendChild(el("i", ci <= f.confidence ? "on" : null));
+    conf.appendChild(el("span", "t", "確信度 " + f.confidence + CONF_LABEL[f.confidence]));
+    top.appendChild(conf);
+    top.appendChild(el("span", "cat", (PAGE.categories[f.category] || f.category) + (f.domain ? "・" + f.domain : "")));
+    box.appendChild(top);
+    box.dataset.conf = String(f.confidence);
+    if (f.confidence <= 2) {
+      var lc = el("p", "lowconf");
+      lc.appendChild(el("b", null, "人の目で確かめて"));
+      lc.appendChild(el("span", null, "AI はこの指摘に確信がありません（" + (PAGE.uncertainty[f.uncertainty] || "理由の記載なし") + "）。根拠を開いて、事実かどうかを判断してください。"));
+      box.appendChild(lc);
+    }
+
+    if (inDiff || !f.path) {
+      box.appendChild(el("p", "loc", locText(f)));
+    } else {
+      var a = el("a", "loc", locText(f) + " — 差分で見る");
+      a.href = "#";
+      a.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        showTab("files");
+        if (f._diffBox) f._diffBox.scrollIntoView({ block: "center" });
+      });
+      box.appendChild(a);
+    }
+
+    if (f.why) {
+      var det = el("details", "why");
+      det.appendChild(el("summary", null, "根拠（投稿しない）"));
+      var wd = el("div");
+      wd.innerHTML = f.why;   // AI が書いた HTML (content.json 由来)。Mermaid は末尾のモジュールが拾う
+      det.appendChild(wd);
+      box.appendChild(det);
+    }
+
+    var ta = el("textarea");
+    ta.setAttribute("aria-label", f.title + " の投稿本文");
+    box.appendChild(ta);
+
+    var dec = el("div", "dec");
+    var acc = el("button", "btn acc", "採用"); acc.type = "button";
+    var rej = el("button", "btn rej", "不採用"); rej.type = "button";
+    var state = el("span", "state");
+    var reset = el("button", "btn reset", "AI の文面に戻す"); reset.type = "button";
+    var saved = el("span", "saved");
+    dec.appendChild(acc); dec.appendChild(rej); dec.appendChild(state); dec.appendChild(reset);
+    box.appendChild(dec);
+    box.appendChild(saved);
+
+    var v = { box: box, sel: sel, ta: ta, acc: acc, rej: rej, state: state, reset: reset, saved: saved };
+    (aiViews[f.id] = aiViews[f.id] || []).push(v);
+
+    sel.addEventListener("change", function () { updateAi(f, { badge: sel.value }, 0); });
+    ta.addEventListener("input", function () { updateAi(f, { text: ta.value }, 500); });
+    acc.addEventListener("click", function () { updateAi(f, { decision: aiRec(f).decision === "accept" ? null : "accept" }, 0); });
+    rej.addEventListener("click", function () { updateAi(f, { decision: aiRec(f).decision === "reject" ? null : "reject" }, 0); });
+    reset.addEventListener("click", function () { updateAi(f, { text: f.body, badge: f.badge }, 0); });
+    paintAi(f, v);
+    return box;
+  }
+
+  // 差分の行の下へ
+  FINDINGS.forEach(function (f) {
+    if (!f.path) return;
+    STEPS.some(function (step) {
+      return Object.keys(step._pos).some(function (i) {
+        var p = step._pos[i];
+        if (p.file !== f.path || p.line !== f.line || p.side !== f.side) return false;
+        step._spans[i].classList.add("aimk");
+        f._diffBox = buildAiBox(f, true);
+        groupFor(step._spans[i]).appendChild(f._diffBox);
+        return true;
+      });
+    });
+  });
+
+  // AI の指摘のタブへ
+  var aiListEl = document.getElementById("aiList");
+  FINDINGS.slice().sort(function (a, b) { return a.confidence - b.confidence; })
+    .forEach(function (f) { aiListEl.appendChild(buildAiBox(f, false)); });
+  document.getElementById("aiEmpty").hidden = FINDINGS.length > 0;
+
+  var aiFilter = "all";
+  var filterBtns = Array.prototype.slice.call(document.querySelectorAll(".ai-filter [data-filter]"));
+  function applyAiFilter() {
+    filterBtns.forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.filter === aiFilter)); });
+    Array.prototype.forEach.call(aiListEl.children, function (art) {
+      var d = art.dataset.decision || "todo";
+      art.hidden = aiFilter === "low" ? Number(art.dataset.conf) > 2 : aiFilter !== "all" && d !== aiFilter;
+    });
+  }
+  filterBtns.forEach(function (b) { b.addEventListener("click", function () { aiFilter = b.dataset.filter; applyAiFilter(); }); });
+
+  function updateAiCounts() {
+    var decided = FINDINGS.filter(function (f) { return aiRec(f).decision; }).length;
+    document.getElementById("cntAi").textContent = FINDINGS.length ? decided + "/" + FINDINGS.length : "";
+    applyAiFilter();
+  }
+
+  // --- 投稿 00000000-0000-4000-8000-000000000001--------------------------
+  var summaryEl = document.getElementById("summaryBody");
+  var submitSavedEl = document.getElementById("submitSaved");
+  var eventInputs = Array.prototype.slice.call(document.querySelectorAll('input[name="event"]'));
+  if (PAGE.selfPr) {
+    eventInputs.forEach(function (i) { if (i.value !== "COMMENT") i.disabled = true; });
+    document.getElementById("selfPrNote").hidden = false;
+  }
+  function currentEvent() {
+    var c = eventInputs.filter(function (i) { return i.checked; })[0];
+    return c ? c.value : "COMMENT";
+  }
+  function setEvent(v) {
+    eventInputs.forEach(function (i) { i.checked = i.value === v && !i.disabled; });
+    if (!eventInputs.some(function (i) { return i.checked; })) eventInputs[0].checked = true;
+  }
+  // factory の job のページ: Comment のときは「このあと」（直してもらう / next も直してもらう / OK）を選ばせる
+  var intentSet = document.getElementById("intentSet");
+  var intentInputs = Array.prototype.slice.call(document.querySelectorAll('input[name="intent"]'));
+  function currentIntent() {
+    var c = intentInputs.filter(function (i) { return i.checked; })[0];
+    return c ? c.value : null;
+  }
+  function setIntent(v) { intentInputs.forEach(function (i) { i.checked = i.value === v; }); }
+  function needsIntent(ev) { return !!PAGE.factoryJob && ev === "COMMENT"; }
+  function paintIntent() { intentSet.hidden = !needsIntent(PAGE.selfPr ? "COMMENT" : currentEvent()); }
+  var INTENT_LABEL = { fix: "直してもらう", fix_next: "next も直してもらう", ok: "OK" };
+  var submitTimer = null;
+  function saveSubmit(delay) {
+    paintIntent();
+    var value = { event: currentEvent(), intent: currentIntent(), body: summaryEl.value, updatedAt: new Date().toISOString() };
+    submitSavedEl.textContent = "保存中…";
+    clearTimeout(submitTimer);
+    submitTimer = setTimeout(function () {
+      save("submit", "main", value, submitSavedEl).catch(function () { /* バナーと欄に出る */ });
+    }, delay);
+    renderPreview();
+  }
+  eventInputs.forEach(function (i) { i.addEventListener("change", function () { saveSubmit(0); }); });
+  intentInputs.forEach(function (i) { i.addEventListener("change", function () { saveSubmit(0); }); });
+  summaryEl.addEventListener("input", function () { saveSubmit(600); });
+
+  var EVENT_LABEL = { COMMENT: "Comment", APPROVE: "Approve", REQUEST_CHANGES: "Request changes" };
+  var previewEl = document.getElementById("preview");
+
+  var lastPreview = { comments: 0, body: false, undecided: 0 };
+  /** PR に投稿される内容。採用した AI の指摘と、人の行コメントだけを載せる (自分用メモは載せない) */
+  function renderPreview() {
+    if (!previewEl) return;
+    var items = [];
+    var general = [];
+    FINDINGS.forEach(function (f) {
+      var r = aiRec(f);
+      if (r.decision !== "accept" || !r.text.trim()) return;
+      var it = { badge: r.badge, loc: locText(f), text: r.text, src: "AI", order: f.path ? f.path + ":" + String(f.line).padStart(6, "0") : "" };
+      (f.path ? items : general).push(it);
+    });
+    Object.keys(lineComments).forEach(function (k) {
+      var c = lineComments[k];
+      if (!c || !c.text.trim()) return;
+      items.push({ badge: c.badge || "imo", loc: c.file + ":" + c.line + (c.side === "L" ? "（変更前）" : ""), text: c.text, src: "自分",
+                   order: c.file + ":" + String(c.line).padStart(6, "0") });
+    });
+    items.sort(function (a, b) { return a.order < b.order ? -1 : a.order > b.order ? 1 : 0; });
+    var undecided = FINDINGS.filter(function (f) { return !aiRec(f).decision; }).length;
+
+    previewEl.textContent = "";
+    if (undecided) {
+      var w = el("p", "warn", "未判断の AI の指摘が " + undecided + " 件あります。未判断のものは投稿しません。");
+      var go = el("a", null, " AI の指摘を見る"); go.href = "#";
+      go.addEventListener("click", function (ev) { ev.preventDefault(); aiFilter = "todo"; applyAiFilter(); showTab("ai"); });
+      w.appendChild(go);
+      previewEl.appendChild(w);
+    }
+    previewEl.appendChild(el("h3", null, "全体コメント（" + EVENT_LABEL[currentEvent()] + "）"));
+    var body = [summaryEl.value.trim()].concat(general.map(function (g) { return "[" + g.badge + "] " + g.text.trim(); }))
+      .filter(function (x) { return x; }).join("\n\n");
+    previewEl.appendChild(el("pre", null, body || "（なし）"));
+    previewEl.appendChild(el("h3", null, "行コメント " + items.length + " 件"));
+    if (!items.length) { previewEl.appendChild(el("p", "note", "（なし）")); }
+    var ol = el("ol");
+    items.forEach(function (it) {
+      var li = el("li");
+      li.appendChild(el("span", "bd bd-" + it.badge, it.badge));
+      li.appendChild(document.createTextNode(" "));
+      li.appendChild(el("span", "loc", it.loc));
+      li.appendChild(el("span", "src", it.src === "AI" ? "AI の指摘から" : "自分のコメント"));
+      li.appendChild(el("pre", null, it.text.trim()));
+      ol.appendChild(li);
+    });
+    if (items.length) previewEl.appendChild(ol);
+    lastPreview = { comments: items.length, body: !!body, undecided: undecided };
+    var total = items.length + (body ? 1 : 0);
+    document.getElementById("cntSubmit").textContent = total ? String(total) : "";
+  }
+
+  updateAiCounts();
+  paintIntent();
+  renderPreview();
+
+  // --- PR に投稿する 00000000-0000-4000-8000-000000000001-----------------
+  // サーバが state から組み立てて gh api で投稿する。ページの表示と件数が合わないとサーバが断る
+  var postBtn = document.getElementById("postBtn");
+  var postMsg = document.getElementById("postMsg");
+  function showPosted(rec) {
+    postMsg.className = "post-msg";
+    postMsg.textContent = "投稿しました（" + EVENT_LABEL[rec.event] + (rec.intent && PAGE.factoryJob ? "・このあと: " + INTENT_LABEL[rec.intent] : "") +
+      "・行コメント " + rec.comments + " 件・" +
+      new Date(rec.at).toLocaleString("ja-JP") + "）: ";
+    var a = el("a", null, rec.url); a.href = rec.url; a.target = "_blank"; a.rel = "noopener";
+    postMsg.appendChild(a);
+    postBtn.textContent = "もう一度投稿する";
+  }
+  function postFail(text) { postMsg.className = "post-msg err"; postMsg.textContent = text; }
+  // 差分に無い行への行コメント（前のラウンドのもの・作り直しで消えた行）。ページの差分には出ないので、ここで見せて消させる
+  var staleList = document.getElementById("staleList");
+  function clearStale() { staleList.textContent = ""; staleList.hidden = true; }
+  function showStale(items) {
+    clearStale();
+    items.forEach(function (it) {
+      var li = el("li");
+      li.appendChild(el("span", "bd bd-" + it.badge, it.badge));
+      li.appendChild(el("span", "loc", it.file + ":" + it.line + (it.side === "L" ? "（変更前）" : "")));
+      li.appendChild(el("p", "why", it.reason));
+      li.appendChild(el("pre", null, String(it.text || "").trim()));
+      var del = el("button", "btn", "このコメントを消す"); del.type = "button";
+      del.addEventListener("click", function () {
+        del.disabled = true;
+        save("lines", it.id, null).then(function () {
+          delete lineComments[it.id];
+          li.remove();
+          if (!staleList.children.length) { clearStale(); postMsg.className = "post-msg"; postMsg.textContent = "差分に無い行コメントを消しました。投稿し直してください。"; }
+          paintLineComments();
+          renderPreview();
+        }).catch(function () { del.disabled = false; });
+      });
+      li.appendChild(del);
+      staleList.appendChild(li);
+    });
+    staleList.hidden = !items.length;
+  }
+  fetch("/posted").then(function (r) { return r.ok ? r.json() : { posts: [] }; }).then(function (d) {
+    var mine = (d.posts || []).filter(function (x) { return x.head === PAGE.head; });
+    if (mine.length) showPosted(mine[mine.length - 1]);
+  }).catch(function () {});
+  function sendPost(force) {
+    var ev = PAGE.selfPr ? "COMMENT" : currentEvent();
+    postBtn.disabled = true;
+    postMsg.className = "post-msg"; postMsg.textContent = "投稿しています…"; clearStale();
+    return fetch("/post", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event: ev, intent: needsIntent(ev) ? currentIntent() : null, comments: lastPreview.comments,
+                             body: lastPreview.body, force: !!force }),
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, status: res.status, d: d }; });
+    }).then(function (r) {
+      postBtn.disabled = false;
+      // 投稿したものはサーバが state から外したので、読み直して画面の書き込みも空にする（残すと次の保存で戻る）
+      if (r.ok) { showPosted(r.d); location.reload(); return; }
+      var err = r.d.error || ("HTTP " + r.status);
+      if (r.status === 409 && r.d.head_changed) { postFail("投稿できませんでした: " + err); checkHead(true); return; }
+      if (r.status === 409 && r.d.stale) { postFail("投稿できませんでした: " + err); showStale(r.d.stale); return; }
+      if (r.status === 409 && /もう投稿しています/.test(err) && window.confirm("この head にはもう投稿しています。同じ内容をもう一度投稿しますか？")) {
+        return sendPost(true);
+      }
+      postFail("投稿できませんでした: " + err);
+    }).catch(function (e) { postBtn.disabled = false; postFail("投稿できませんでした: " + e.message); checkHead(true); });
+  }
+  // --- PR の更新を検知する 00000000-0000-4000-8000-000000000001------------
+  // ページを作った後に PR が更新されると、行がずれうるので投稿できない。開いている間も数分おきに確かめ、
+  // 更新されていればランチャー（rebuild_url）へ移って作り直させる（決めた採否と書いたコメントは残る）
+  var headBar = null, rebuilding = false, rebuildUrl = null;
+  function showHeadBar(text) {
+    if (!headBar) {
+      headBar = el("div", "head-bar");
+      document.body.insertBefore(headBar, document.body.firstChild);
+    }
+    headBar.textContent = text;
+  }
+  function checkHead(fresh) {
+    if (rebuilding) return Promise.resolve(false);
+    return fetch("/head" + (fresh ? "?fresh=1" : ""), { cache: "no-store" }).then(function (r) {
+      return r.ok ? r.json() : null;
+    }, function () {
+      // サーバに届かない（作り直しでサーバが入れ替わった等）。ランチャーから開いたページなら、ランチャーが今のページへ案内する
+      if (rebuildUrl) {
+        rebuilding = true;
+        showHeadBar("レビューサーバが入れ替わりました。今のページへ移ります…");
+        location.href = rebuildUrl;
+      }
+      return null;
+    }).then(function (h) {
+      if (!h) return false;
+      if (h.rebuild_url) rebuildUrl = h.rebuild_url;
+      if (h.built && h.built !== PAGE.head && sessionStorage.getItem("pr-review-reloaded") !== h.built) {
+        // サーバはもう作り直したページを配っている。この画面は古いので読み直す（同じ head では 1 回だけ）
+        sessionStorage.setItem("pr-review-reloaded", h.built);
+        rebuilding = true;
+        showHeadBar("ページが作り直されています。読み直します…");
+        location.reload();
+        return true;
+      }
+      if (!h.changed) return false;
+      var msg = "ページを作った後に PR が更新されました（" + h.built.slice(0, 7) + " → " + h.now.slice(0, 7) + "）。";
+      postBtn.disabled = true;
+      if (!h.rebuild_url) { showHeadBar(msg + "ページを作り直してから投稿してください。"); return true; }
+      rebuilding = true;
+      showHeadBar(msg + "新しい head に合わせてページを作り直します。決めた採否と書いたコメントは残ります。");
+      (function go() {
+        // 保存待ちの書き込みを送り切ってから移る
+        if (pendingCount() > 0) { setTimeout(go, 1500); return; }
+        location.href = h.rebuild_url;
+      })();
+      return true;
+    }).catch(function () { return false; });
+  }
+  checkHead(false);
+  setInterval(function () { if (document.visibilityState === "visible") checkHead(false); }, 120000);
+  document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") checkHead(false); });
+
+  postBtn.addEventListener("click", function () {
+    if (locked) { postFail("サーバにつながっていないので投稿できません。"); return; }
+    if (pendingCount() > 0) { postFail("保存が終わっていない書き込みがあります。保存されてから押してください。"); return; }
+    renderPreview();
+    var ev = PAGE.selfPr ? "COMMENT" : currentEvent();
+    if (!lastPreview.comments && !lastPreview.body && ev !== "APPROVE") { postFail("投稿する内容がありません。"); return; }
+    if (needsIntent(ev) && !currentIntent()) { postFail("「このあと」（直してもらう / next も直してもらう / OK）を選んでください。"); return; }
+    var msg = EVENT_LABEL[ev] + (needsIntent(ev) ? "（このあと: " + INTENT_LABEL[currentIntent()] + "）" : "") + " で PR に投稿します。\n行コメント " + lastPreview.comments + " 件・全体コメント " +
+      (lastPreview.body ? "あり" : "なし") + (lastPreview.undecided ? "\n未判断の AI の指摘 " + lastPreview.undecided + " 件は投稿しません。" : "");
+    if (window.confirm(msg)) sendPost(false);
+  });
+
+  // --- 保存済みの内容を読み戻す 00000000-0000-4000-8000-000000000001-----
+  function restore(state) {
+    STEPS.forEach(function (s) { apply(s, (state.notes || {})[s.id]); });
+    var lines = state.lines || {};
+    // PR の更新でページを作り直すと差分の並び（idx）が変わるので、ファイルと行で今の idx を探し直す。
+    // 見つからない・作り直しで付け替えられなかった（unmapped）コメントは行に置かない（投稿の前に「差分に無い行」として止まる）
+    var moves = {};
+    Object.keys(lines).forEach(function (k) {
+      var rec = lines[k];
+      if (!rec || !rec.step || typeof rec.text !== "string" || rec.unmapped) return;
+      var st = STEPS.filter(function (x) { return x.id === rec.step; })[0];
+      var hit = st && st._pos ? Object.keys(st._pos).filter(function (i) {
+        var p = st._pos[i]; return p.file === rec.file && p.line === rec.line && p.side === rec.side;
+      })[0] : undefined;
+      if (hit === undefined) return;
+      rec.idx = parseInt(hit, 10);
+      var nk = lineKey(rec.step, rec.idx);
+      lineComments[nk] = rec;
+      if (nk !== k) moves[k] = nk;
+    });
+    // 保存の鍵も今の idx に移す（古い鍵を残すと同じコメントが 2 回投稿される）。
+    // 消すのは新しい鍵のどれにも当たらない古い鍵だけ（先に消すと、別のコメントの移った先を消しうる）
+    var newKeys = {};
+    Object.keys(moves).forEach(function (k) { newKeys[moves[k]] = true; });
+    Object.keys(moves).forEach(function (k) {
+      if (!newKeys[k]) save("lines", k, null).catch(function () {});
+      save("lines", moves[k], lineComments[moves[k]]).catch(function () {});
+    });
+    var ai = state.ai || {};
+    Object.keys(ai).forEach(function (fid) {
+      if (ai[fid] && typeof ai[fid].text === "string") aiState[fid] = ai[fid];
+    });
+    FINDINGS.forEach(paintAiAll);
+    var sub = (state.submit || {}).main;
+    if (sub) {
+      if (typeof sub.body === "string") summaryEl.value = sub.body;
+      setEvent(sub.event);
+      setIntent(sub.intent);
+    }
+    paintIntent();
+    updateAiCounts();
+    paintLineComments();
+  }
+
+  // --- 再レビュー: 前回からの変更 00000000-0000-4000-8000-000000000001---
+  var RR = JSON.parse(document.getElementById("rereview").textContent || "null");
+  if (RR) {
+    var rrTab = document.querySelector('.tabs [data-tab="rereview"]');
+    rrTab.hidden = false;
+    document.getElementById("rrPrev").textContent = String(RR.previous).slice(0, 7);
+    document.getElementById("rrHead").textContent = String(RR.head).slice(0, 7);
+    if (RR.error) { var er = document.getElementById("rrError"); er.textContent = RR.error; er.hidden = false; }
+    var RR_ST = { changed: "該当箇所が変わった", file: "同じファイルの別の箇所だけ変わった", same: "変わっていない", outdated: "GitHub 上で古いコメント扱い" };
+    var sumEl = document.getElementById("rrSum");
+    ["changed", "file", "same", "outdated"].forEach(function (k) {
+      if (RR.stats[k]) sumEl.appendChild(el("span", "rr-st " + k, RR_ST[k] + " " + RR.stats[k] + " 件"));
+    });
+    if (!RR.comments.length) sumEl.appendChild(el("span", "note", "前回の行コメントはありません"));
+    var order = { same: 0, file: 1, changed: 2, outdated: 3 };
+    var listEl = document.getElementById("rrList");
+    RR.comments.slice().sort(function (a, b) { return order[a.status] - order[b.status]; }).forEach(function (c) {
+      var li = el("li", "rr-item");
+      var hd = el("div", "hd");
+      hd.appendChild(el("span", "rr-st " + c.status, RR_ST[c.status]));
+      var a = el("a", null, c.path + ":" + c.line); a.href = c.url; a.target = "_blank"; a.rel = "noopener";
+      // 投稿した本文の先頭のバッジ画像 (TextBlaze) はバッジとして出す
+      var bm = /^!\[[^\]]*\]\(https:\/\/img\.shields\.io\/badge\/review-([a-z]+)[^)]*\)\s*/.exec(c.body);
+      if (bm) hd.appendChild(el("span", "bd bd-" + bm[1], bm[1]));
+      hd.appendChild(a);
+      li.appendChild(hd);
+      li.appendChild(el("pre", null, bm ? c.body.slice(bm[0].length) : c.body));
+      c.replies.forEach(function (r) {
+        var rp = el("div", "reply");
+        rp.appendChild(el("div", "who", r.who + " の返信"));
+        rp.appendChild(el("pre", null, r.body));
+        li.appendChild(rp);
+      });
+      listEl.appendChild(li);
+    });
+    var diffEl = document.getElementById("rrDiff");
+    var parts = RR.diff ? RR.diff.split(/(?=^diff --git )/m) : [];
+    if (!parts.length && !RR.error) diffEl.appendChild(el("p", "note", "前回からコードの変更はありません。"));
+    parts.forEach(function (part) {
+      var m = part.match(/^diff --git a\/(.+?) b\/(.+)$/m);
+      var box = el("div", "rr-diff");
+      box.appendChild(el("h4", null, m ? m[2] : "(不明なファイル)"));
+      var pre = el("pre");
+      part.split("\n").forEach(function (line) {
+        if (/^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|rename )/.test(line)) return;
+        var cls = line[0] === "+" ? "a" : line[0] === "-" ? "d" : line.indexOf("@@") === 0 ? "h" : null;
+        pre.appendChild(el("span", cls, line || " "));
+      });
+      box.appendChild(pre);
+      diffEl.appendChild(box);
+    });
+    document.getElementById("cntRr").textContent = String(RR.comments.length || "");
+    // 再レビューは前回からの変更を見るのが先なので、このタブで開く
+    if (!location.hash) showTab("rereview");
+  }
+
+  // --- 計測: 開いた・操作中の心拍 (実働時間を測るため。中身は送らない) ---
+  function sendEvent(kind, detail) {
+    try {
+      fetch("/event", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: kind, detail: detail || {} }), keepalive: true })
+        .catch(function () { /* 計測が落ちてもレビューは続けられる */ });
+    } catch (e) { /* 同上 */ }
+  }
+  var lastInput = Date.now();
+  ["keydown", "mousedown", "wheel", "scroll", "touchstart", "mousemove"].forEach(function (t) {
+    window.addEventListener(t, function () { lastInput = Date.now(); }, { passive: true });
+  });
+  sendEvent("open", { tab: currentTab });
+  setInterval(function () {
+    // 見えていて、直近 60 秒に操作があったときだけ「レビューしている」と数える
+    // ファイルのタブで読んでいる step も送る (どの領域のファイルに時間がかかったかを測るため)
+    if (document.visibilityState === "visible" && Date.now() - lastInput < 60000)
+      sendEvent("heartbeat", { tab: currentTab, step: currentTab === "files" && active >= 0 ? STEPS[active].id : "" });
+  }, 30000);
+  document.addEventListener("visibilitychange", function () { if (document.visibilityState === "hidden") sendEvent("hidden"); });
+
+  fetch("/state", { cache: "no-store" }).then(function (res) {
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res.json();
+  }).then(function (state) {
+    restore(state && typeof state === "object" ? state : {});
+    storeEl.textContent = "書いた内容はローカルのレビューサーバに保存され、Claude が読み取ります。";
+  }).catch(function () {
+    // 保存先が無い状態で書かせると、書いた内容がどこにも残らないまま失われる
+    locked = true;
+    lockInputs("レビューサーバに接続できません。ここに書いた内容は保存されません。"
+      + "ターミナルで <span class=\"cmd\">serve-review-page.py</span> を起動し直してから、このページを再読み込みしてください。");
+    storeEl.textContent = "レビューサーバに接続できないため、入力欄を無効にしています。";
+  });
+})();
+</script>
+
+<script type="module">
+  // Artifact ではネイティブに描画されていた <pre class="mermaid"> を、ローカル配信では自分で描く。
+  // CDN に届かないときは図のソースがそのまま読める（読めなくなるのは図だけ）
+  try {
+    const mermaid = (await import("https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs")).default;
+    const isDark = () => {
+      const t = document.documentElement.dataset.theme;
+      return t ? t === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+    };
+    const all = [...document.querySelectorAll("pre.mermaid")];
+    all.forEach((el) => { el.dataset.src = el.innerHTML; });
+    // 構造の図 (data-c4) の追加・変更・削除の色。テーマで変わるので描く直前に足す
+    const classDefs = () => isDark()
+      ? "classDef added fill:#12261e,stroke:#3fb950,color:#f0f6fc\nclassDef changed fill:#272115,stroke:#d29922,color:#f0f6fc\nclassDef removed fill:#25171c,stroke:#f85149,color:#9198a1,stroke-dasharray:4 3"
+      : "classDef added fill:#dafbe1,stroke:#1a7f37,color:#1f2328\nclassDef changed fill:#fff8c5,stroke:#9a6700,color:#1f2328\nclassDef removed fill:#ffebe9,stroke:#d1242f,color:#59636e,stroke-dasharray:4 3";
+    const prepare = (el) => { el.innerHTML = el.dataset.src + ("c4" in el.dataset ? "\n" + classDefs() : ""); };
+    all.forEach(prepare);
+    // このモジュールは DOMContentLoaded 後に解決しうるので startOnLoad に任せず自分で走らせる
+    mermaid.initialize({ startOnLoad: false, theme: isDark() ? "dark" : "neutral" });
+    // 表示中のタブの図だけを描く。隠れたタブの図は大きさを測れないので、タブを開いたときに描く
+    const draw = () => {
+      const nodes = [...document.querySelectorAll(".view:not([hidden]) pre.mermaid:not([data-processed])")];
+      return nodes.length ? mermaid.run({ nodes }) : Promise.resolve();
+    };
+    window.addEventListener("reviewtab", () => { draw().catch((e) => console.warn("図を描けませんでした", e)); });
+    window.addEventListener("reviewtheme", () => {
+      mermaid.initialize({ startOnLoad: false, theme: isDark() ? "dark" : "neutral" });
+      all.forEach((el) => { if (el.dataset.processed) { el.removeAttribute("data-processed"); prepare(el); } });
+      draw().catch((e) => console.warn("図を描き直せませんでした", e));
+    });
+    await draw();
+  } catch (e) {
+    console.warn("mermaid を読み込めませんでした", e);
+  }
+</script>
+
+<script type="module">
+  // 差分のシンタックスハイライト。全行に同じ規則で色を付けるだけで、特定の行を目立たせるものではない。
+  // CDN に届かないときは色なしのまま読める
+  const LANGS = {
+    ts: "typescript", mts: "typescript", cts: "typescript", tsx: "tsx", js: "javascript", mjs: "javascript", cjs: "javascript",
+    gs: "javascript", jsx: "jsx", py: "python", json: "json", yml: "yaml", yaml: "yaml", sh: "bash", bash: "bash",
+    sql: "sql", css: "css", scss: "scss", html: "html", vue: "vue", go: "go", rb: "ruby", java: "java", kt: "kotlin",
+    rs: "rust", php: "php", tf: "hcl", toml: "toml", md: "markdown", prisma: "prisma",
+  };
+  function langOf(file) {
+    const base = file.split("/").pop();
+    if (/^Dockerfile/.test(base)) return "docker";
+    return LANGS[base.split(".").pop().toLowerCase()];
+  }
+
+  // 変更前 (文脈行 + 削除行) と変更後 (文脈行 + 追加行) をそれぞれ 1 本のコードとして解析し、
+  // 行ごとの結果を元の行へ戻す。行単位で解析すると複数行のコメントやテンプレートリテラルで色が崩れる
+  const files = new Map();
+  document.querySelectorAll("pre.diff .ln.sel").forEach((ln) => {
+    const lang = langOf(ln.dataset.file);
+    if (!lang) return;
+    let f = files.get(ln.dataset.file);
+    if (!f) files.set(ln.dataset.file, (f = { lang, before: [], after: [] }));
+    if (!ln.classList.contains("a")) f.before.push(ln);
+    if (!ln.classList.contains("d")) f.after.push(ln);
+  });
+
+  function paint(hl, lines, lang, skip) {
+    const text = lines.map((ln) => ln.children[1].textContent).join("\n");
+    const { tokens } = hl.codeToTokens(text, { lang, themes: { light: "github-light", dark: "github-dark" } });
+    lines.forEach((ln, i) => {
+      if (skip(ln) || !tokens[i]) return;
+      const frag = document.createDocumentFragment();
+      tokens[i].forEach((tk) => {
+        const s = document.createElement("span");
+        s.className = "tk";
+        const style = tk.htmlStyle || (tk.color ? { color: tk.color } : {});
+        Object.keys(style).forEach((k) => s.style.setProperty(k, style[k]));
+        s.textContent = tk.content;
+        frag.appendChild(s);
+      });
+      if (ln.children[4]) ln.children[4].replaceChildren(frag.cloneNode(true));
+      ln.children[1].replaceChildren(frag);
+    });
+  }
+
+  if (files.size) {
+    try {
+      const { createHighlighter } = await import("https://esm.sh/shiki@1.22.0");
+      const hl = await createHighlighter({ themes: ["github-light", "github-dark"], langs: [] });
+      // 1 言語の読み込み失敗で全ファイルを無色にしない
+      const loaded = new Set();
+      for (const lang of new Set([...files.values()].map((f) => f.lang))) {
+        try { await hl.loadLanguage(lang); loaded.add(lang); } catch (e) { console.warn("ハイライトできない言語", lang, e); }
+      }
+      for (const f of files.values()) {
+        // 巨大なファイル (lock ファイル等) は解析でメインスレッドを止めるので色なしで出す
+        if (!loaded.has(f.lang) || f.after.length + f.before.length > 6000) continue;
+        // 文脈行は変更後の解析結果で塗る (変更前では削除行だけを塗る)
+        paint(hl, f.before, f.lang, (ln) => !ln.classList.contains("d"));
+        paint(hl, f.after, f.lang, () => false);
+        await new Promise((r) => setTimeout(r));   // ファイルごとに描画を譲る
+      }
+    } catch (e) {
+      console.warn("シンタックスハイライトを適用できませんでした", e);
+    }
+  }
+</script>
+
+</body>
+</html>

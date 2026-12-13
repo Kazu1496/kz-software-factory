@@ -1,73 +1,63 @@
-# Software Factory
+# Software Factory — Claude / Codex
 
-Claude Code と Codex で共通の開発手順を使うための最小構成です。Python 3.11 以上と Git を使い、macOS と Windows ネイティブで実行できます。実在する会社の資料・プロダクト設定・業務仕様は同梱しません。
+設計合意から実装・検証・独立レビュー・人への引き渡しまでを管理する Software Factory。
+元のエンジン、ダッシュボード、ゲート、検証スクリプト、テスト群を復元した構成です。
+会社固有の製品資料・実案件の記録・接続先は含めず、架空の sample-product / sample-secondary に置換しています。
 
-## 準備
+## モデルと環境
 
-Codex CLI をインストールし、ログインしてください。Claude Code からも入口の skill を使えますが、オーケストレーターとワーカーの実行には Codex CLI を使います。手順は `.claude/skills` と `.agents/skills` にあります。
+- オーケストレーター: **GPT-6 Sol** (`gpt-6-sol`)
+- builder、reviewer、attacker、approver などその他の役割: **GPT-6 Astra** (`gpt-6-astra`)
+- macOS: ローカル実行。Windows: **WSL2 内で完全版を実行**。
+- Claude と Codex の設計・スキル入口を共用します。指定モデルでの実行は Claude からも Codex CLI を起動します。
 
-対象アプリは別の Git リポジトリに置きます。合意した計画を Markdown で作り、目的・変更範囲・受け入れ条件・検証コマンドを明記してください。作業記録は `.factory/` に保存し、配布リポジトリには登録しません。
-
-```sh
-python -m factory.job create sample --repo /path/to/app --plan /path/to/plan.md
-python -m factory.job status sample
-python -m factory.job advance sample
-```
-
-Windows では `--repo "C:\path\to\app"` のように指定できます。`python` が無い macOS 環境では `python3` を使ってください。
-
-## 手順
-
-`design → build → verify → review → approve → done` の順で進みます。`advance` は一段だけ進めます。
-
-1. 計画を合意し、`create` と `advance` で実装を開始します。
-2. 実装担当が対象アプリを修正・コミットします。`advance` で検証に進みます。
-3. `python -m factory.job check sample -- python -m unittest discover` など、計画の全検証を実行します。コマンドは対象アプリのルートで実行されます。
-4. `advance` でレビューに進み、実装担当とは別のセッションで検証結果と変更を確認します。
-5. `review sample --report /path/to/review.md` で報告を登録します。先頭行は `VERDICT: PASS`、続く行に根拠を書きます。
-6. `advance` で承認に進み、人が確認した報告を `approve sample --report /path/to/approval.md` で登録します。先頭行は `DECISION: APPROVE`、続く行に根拠を書きます。最後の `advance` で完了します。
-
-上記の各サブコマンドには `python -m factory.job` を付けます。修正が必要なら `rework sample` で実装に戻します。問いは `ask sample "質問"`、回答は `answer sample Q-1 "回答"` で記録します。問い・回答・手戻りは古い検証と承認を無効にします。計画の変更は新しい job として作成します。
-
-## エージェント
-
-Claude Code では `/factory-design`、`/factory`、`/pr-review`、Codex では `$factory-design`、`$factory`、`$pr-review` を使います。Codex ワーカー用プロンプトは `python factory/bin/codex-agent prompt factory-builder` に brief を標準入力で渡して生成できます。`run` は独立した `codex exec` を実行します。
-
-## 制限と検証
-
-この版は汎用の最小実装です。元のダッシュボード、業務連携、プロダクトパック、自動 PR 作成、並列スケジューラーは含みません。コマンドはローカル記録と指定した検証だけを扱い、GitHub へ push しません。
-
-チェックは現コミットに結び付けます。対象リポに未コミット変更がある場合、未回答の問い、失敗した検証、古いレビューがある場合は進行を拒否します。検証コマンドの十分性、別セッションでのレビュー、人による承認の真正性は運用側で確認します。報告の登録は本人確認やセキュリティ境界ではありません。
+Python 3.11 以上、Git、git-wt、gh、Node.js/npm、gitleaks と Codex CLI を用意し、CLI にログインしてください。
+[セットアップ](docs/codex.md)、[ランタイム](factory/runtimes/codex.md)、[復元内容](docs/restoration.md)を参照。
 
 ```sh
-python -m unittest discover -s factory/tests
+./setup.sh --agent both
+factory/tests/run.sh
+factory/bin/dashboard --ensure --open
 ```
 
-テストは状態遷移、問い、検証失敗、古い証拠、排他制御、Codex アダプターを確認します。実モデルを呼ぶ E2E は含みません。
+対象リポは `repos/<pack の repo 名>` に配置します。`products/` の例をコピーし、remote・branch・checks・env・チケット連携を自分のプロジェクト用に設定してください。
+`example.com`、`example/`、EXAMPLE の ID、架空の業務条件は接続情報ではありません。例の AWS・DB・画面アダプターも利用先の設定が必要です。
 
-## モデルの振り分け
+## 実行
 
-| 役割 | 実行環境 | 固定するモデル |
-|---|---|---|
-| オーケストレーター | Codex CLI | `gpt-6-sol` |
-| 設計・実装・テスト・レビュー・承認補助 | Codex CLI | `gpt-6-astra` |
-
-job を作った後、対話ターミナルで起動します。
+WSL2で作成済みの練習ジョブを自動実行するには、次の形式で起動します。
 
 ```sh
-python -m factory.orchestrate sample
+python3 -m factory.orchestrate TASK-1234/example --hosted --headless --worker-network --playwright /absolute/path/to/playwright/index.mjs
 ```
 
-`--dry-run` を付けると起動コマンドだけを表示します。GPT-6 Sol のオーケストレーターが、各ワーカーを独立した GPT-6 Astra セッションで実行します。モデルは起動時の `--model` で明示します。Claude の `/factory` と Codex の `$factory` は、この起動コマンドへ引き継ぎます。`.codex/config.toml` の既定値はワーカー用の Astra ですが、オーケストレーターの起動時には Sol が優先されます。
+Solが次の工程を選び、Factoryが独立したAstraワーカー、担当範囲のローカルコミット、
+ゲート、レビューを実行します。対象と停止条件は[自動試運転の手順](docs/codex.md#hosted)を参照してください。
 
-ワーカーだけを手動で起動する例:
+設計側で `$factory-design <ticket>`（Claude は `/factory-design`）を開始し、要件・plan・受け入れ条件を人と確認します。
+設計合意後に共有手順で job を作成し、別ターミナルから実行します。
 
 ```sh
-python factory/bin/codex-agent run factory-builder --brief .factory/sample/build-brief.md --add-dir /path/to/app
+python3 -m factory.orchestrate TASK-1234/example --worker-network
+factory/bin/job status TASK-1234/example
+factory/bin/dashboard --ensure --open
 ```
 
-brief は UTF-8 ファイルです。対象リポ、計画、担当範囲、出力先を書いてください。既定のモデルは `factory/models.json` で管理し、ワーカーは CLI の `--model` に明示します。手動の `--model` は明示的に設定を変える場合だけ使います。人による最終承認は維持します。
+初回は `job create ... --practice` で push/PR を行わない試運転を推奨します。ゲートやレビューは練習時も省略しません。
+モデルが利用できない場合は停止し、勝手に別モデルへ切り替えません。
 
-対象モデルを利用できる Codex アカウントが必要です。CLI がない場合やモデルが利用できない場合、別モデルへ置き換えずエラーを報告します。実モデルを使う接続テストは未実施です。
+## 復元した機能
 
-モデルの指定方法: [Codex のモデル](https://learn.chatgpt.com/docs/models)。
+- 元の job 状態機械、auto、worktree、並列タスク、統合、再試行、再計画
+- ダッシュボード、問いと回答、レビュー画面、diff・投稿記録・タイムライン
+- gate、受け入れ条件追跡、テスト凍結、PBT、既知失敗管理、spec 整合検証
+- 独立レビュー、敵役、承認、PR準備、feature 環境・テストDBアダプター
+- プロトタイプ、マニュアル記録・比較、知識管理、工数・コスト集計
+- 元の回帰テスト群と Codex のモデル／起動契約テスト
+
+Claude のセッション解析・コスト集計は Claude 形式用です。Codex 実行のコストを Claude の価格で算出しません。
+外部サービスを使うE2Eは、利用先の認証・アプリ設定を用意して実行してください。
+
+GitHub の改善・知識整理ワークフローは Astra 用です。自動実行は repository variable
+`FACTORY_AUTOMATION_ENABLED=true` と、必要な `OPENAI_API_KEY` secret を設定してから有効化します。
+通常の回帰テストはAPIキー不要です。

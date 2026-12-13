@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import re
 import subprocess
 import sys
@@ -53,11 +54,18 @@ class PromptTest(unittest.TestCase):
 
 
 class CommandTest(unittest.TestCase):
+    def test_browser_network_access_is_opt_in(self):
+        self.assertNotIn("sandbox_workspace_write.network_access=true", adapter.command("codex", ROOT, "out.txt"))
+        cmd=adapter.command("codex", ROOT, "out.txt", network=True)
+        self.assertIn("sandbox_workspace_write.network_access=true", cmd)
+        self.assertEqual(cmd[cmd.index("--sandbox")+1], "workspace-write")
     def test_defaults_and_paths_are_individual_arguments(self):
         command = adapter.command("codex", Path("root with spaces"), Path("out file"),
                                   add_dirs=["task space", "task;literal"])
         self.assertEqual(command, ["codex", "exec", "--cd", "root with spaces", "--sandbox",
-                                   "workspace-write", "--output-last-message", "out file",
+                                   "workspace-write", "--ephemeral", "--output-last-message", "out file",
+                                   "-c", "sqlite_home="+json.dumps(str(Path('out file').resolve().parent)),
+                                   "-c", "log_dir="+json.dumps(str(Path('out file').resolve().parent)),
                                    "--model", "gpt-6-astra", "--add-dir", "task space", "--add-dir", "task;literal", "-"])
 
     def test_claude_and_gemini_models_are_not_sent_to_codex(self):
