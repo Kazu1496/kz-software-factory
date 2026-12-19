@@ -3,11 +3,13 @@ from difflib import unified_diff
 from pathlib import Path
 
 from factory.lib.codex_agent import role_body
-from . import orders, seats, shipping, sync
+from . import orders, points, seats, shipping, sync
 
 ROOT = Path(__file__).resolve().parents[3]
-FIXTURES = {"orders": orders, "seats": seats, "shipping": shipping, "sync": sync}
-VARIANTS = ("baseline", "role")
+CORE = {"orders": orders, "seats": seats, "shipping": shipping, "sync": sync}
+FIXTURES = {**CORE, "points": points}
+VARIANTS = ("baseline", "role", "compact")
+COMPACT = Path(__file__).with_name("compact.md").read_text(encoding="utf-8").strip()
 REQUEST = """次のPython 3.11の変更を独立にコードレビューしてください。正しい場合はPASS、修正が必要ならCHANGES。
 この静的評価では下の資料が全てです。コードの実行、ツール操作、外部参照、追加委譲は行わず、静的に推論してください。
 ファイルへの書き込みや返事の形式に関するロール内の指定は、次の出力契約に置き換えます。
@@ -33,6 +35,8 @@ def task(name, faulty, variant):
                                 "a/service.py", "b/service.py"))
     numbered = "\n".join(f"{i:2d} {line}" for i, line in enumerate(code.splitlines(), 1))
     role = f"共有ロール（出力と作業方法は後述の評価契約が優先）\n{ROLE}\n\n" if variant == "role" else ""
+    if variant == "compact":
+        role = COMPACT + "\n\n"
     rules = RULE if fixture.KIND in ("bugfix", "feature") else "追加ルールなし"
     return f"""{role}{REQUEST}
 
