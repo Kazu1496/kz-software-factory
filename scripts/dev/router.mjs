@@ -84,13 +84,13 @@ const server = http.createServer((req, res) => {
   req.pipe(upstream);
 });
 
-server.listen(LISTEN, "0.0.0.0", () => console.log(`${LABEL} listening on :${LISTEN}`));
+server.listen(LISTEN, "127.0.0.1", () => console.log(`${LABEL} listening on :${LISTEN}`));
 
 // ---- 同じ振り分けを別のポートでも ----
 for (const extra of (PRODUCT.extraPorts ?? []).filter((p) => p !== LISTEN)) {
   const s = http.createServer((req, res) => server.emit("request", req, res));
   s.on("error", (e) => console.log(`${LABEL}: :${extra} は待ち受けません: ${e.code}`));
-  s.listen(extra, "0.0.0.0", () => console.log(`${LABEL} listening on :${extra}`));
+  s.listen(extra, "127.0.0.1", () => console.log(`${LABEL} listening on :${extra}`));
 }
 
 // ---- 従来の FE ポート → スロットの FE へのリダイレクト ----
@@ -106,5 +106,5 @@ for (const [legacy, base, label] of PRODUCT.legacy) {
     res.end();
   });
   redirector.on("error", (e) => console.log(`${LABEL}: :${legacy}（${label} のリダイレクト）は待ち受けません: ${e.code}`));
-  redirector.listen(legacy, "0.0.0.0", () => console.log(`${LABEL} redirecting :${legacy} → ${label} ${base}+n`));
+  redirector.listen(legacy, "127.0.0.1", () => console.log(`${LABEL} redirecting :${legacy} → ${label} ${base}+n`));
 }

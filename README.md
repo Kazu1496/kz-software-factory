@@ -58,7 +58,9 @@ factory/bin/dashboard --ensure --open
 Claude のセッション解析・コスト集計は Claude 形式用です。Codex 実行のコストを Claude の価格で算出しません。
 外部サービスを使うE2Eは、利用先の認証・アプリ設定を用意して実行してください。
 
-GitHub の改善・知識整理ワークフローは Astra 用です。自動実行は repository variable
+[安全な利用方法と報告手順](SECURITY.md)を確認してください。
+
+GitHub の改善・知識整理ワークフローは非公開リポジトリ専用です。自動実行は repository variable
 `FACTORY_AUTOMATION_ENABLED=true` と、必要な `OPENAI_API_KEY` secret を設定してから有効化します。
 通常の回帰テストはAPIキー不要です。
 
@@ -71,4 +73,8 @@ GitHub の改善・知識整理ワークフローは Astra 用です。自動実
 
 [Slack メンション整理](.claude/skills/slack-mention/SKILL.md)と[Slack からの遠隔操作](scripts/slack-remote/README.md)は任意です。常駐機能は Claude と macOS 向けです。通知先のサンプルを利用先の設定に置き換えてください。通常のセットアップでは起動しません。
 
-GitHub Actions の状態遷移テストは PR と手動実行に対応します。毎日の実行は `FACTORY_AUTOMATION_ENABLED=true` で有効になります。自動改善 PR では実装後に別の Astra ワーカーが検証し、指摘があれば修正と再検証を行います。
+GitHub Actions の状態遷移テストは PR と手動実行に対応します。毎日の実行は非公開リポジトリで `FACTORY_AUTOMATION_ENABLED=true` で有効になります。自動改善 PR では実装後に別の Astra ワーカーが検証し、指摘があれば修正と再検証を行います。
+
+## 利用条件
+
+このリポジトリにはオープンソースライセンスを設定していません。閲覧・フォークなど GitHub の利用規約や法令で認められる範囲を超えてコードや文書を利用・再配布する場合は、事前に権利者の許可を得てください。外部依存パッケージには各配布元のライセンスが適用されます。

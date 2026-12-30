@@ -27,13 +27,15 @@ permissions:
 
 jobs:
   light:
-    if: github.event_name != 'schedule' || vars.FACTORY_AUTOMATION_ENABLED == 'true'
+    if: github.event_name != 'schedule' || (github.event.repository.private == true && vars.FACTORY_AUTOMATION_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       LIGHT: light-posts standard refactor standard-high standard-posts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -45,7 +47,7 @@ jobs:
         run: printf '%s\n' $LIGHT | xargs -P "$(nproc)" -n 1 python3 factory/tests/state_model.py --record .state-model
 
   heavy:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.FACTORY_AUTOMATION_ENABLED == 'true')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && (github.event.repository.private == true && vars.FACTORY_AUTOMATION_ENABLED == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -54,6 +56,8 @@ jobs:
         scenario: [bugfix, stacked, light, screen, screen-answers]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -69,7 +73,7 @@ jobs:
   # 毎日の実行は誰も画面を見ていないので、落ちたら Issue に書く（同じ Issue にまとまる）
   report:
     needs: [light, heavy]
-    if: failure() && github.event_name == 'schedule'
+    if: github.event.repository.private == true && failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -77,6 +81,8 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Issue に書く
         env:

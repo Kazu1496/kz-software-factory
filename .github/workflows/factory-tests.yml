@@ -2,7 +2,7 @@
 # テストが手元の道具（git wt など）に頼っていると、ランナーで落ちてマージ前に分かる。
 # factory-improve.yml（auto-pr の改善 PR）も同じテストを流すので、道具の入れ方は .github/actions/setup-git-wt にそろえる。
 #
-# test は master のブランチ保護の必須チェック。on.pull_request.paths で絞ると、対象外の PR（notes/ だけ等）
+# test を main の必須チェックにする場合、on.pull_request.paths で絞ると、対象外の PR（notes/ だけ等）
 # では test が来ずにマージできないので、ワークフローは全 PR で起動し、対象のパスが変わっていなければテストを飛ばして成功で終える。
 name: factory-tests
 
@@ -25,6 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 2  # PR のマージコミットと、その 1 つ目の親（base）を比べる
 
       - name: テストの対象が変わったかを調べる
@@ -62,5 +63,7 @@ jobs:
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Codex adapter contracts (no API calls)
         run: python -m unittest factory.tests.test_codex_agent factory.tests.test_model_routing

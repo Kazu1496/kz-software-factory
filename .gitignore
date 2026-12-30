@@ -49,3 +49,29 @@ __pycache__/
 # 一時的に作ったプロトタイプ（デザイン案のモックなど）。プロトタイプを作る道具は scripts/manual/・scripts/prototype-kit/ にあり、コミットする
 /prototype/
 .state-model/
+
+# ローカルの認証情報、ブラウザの状態、エージェントの記録
+.mcp.json
+.mcp.local.json
+.npmrc
+.netrc
+*.p12
+*.pfx
+*.jks
+*.kubeconfig
+.aws/
+.ssh/
+.venv/
+node_modules/
+playwright/.auth/
+storageState.json
+.login-url*.state.json
+login-url*.txt
+login_url*.txt
+*.har
+*.log
+*.sqlite*
+.codex/auth.json
+.codex/sessions/
+.codex/history.jsonl
+.claude/projects/

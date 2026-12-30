@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   improve:
-    if: vars.FACTORY_AUTOMATION_ENABLED == 'true' && github.event.label.name == 'auto-pr' && github.event.issue.state == 'open'
+    if: github.event.repository.private == true && vars.FACTORY_AUTOMATION_ENABLED == 'true' && github.event.label.name == 'auto-pr' && github.event.issue.state == 'open'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -45,7 +45,6 @@ jobs:
           gh issue view "$ISSUE" --json number,title,body,labels,comments \
             --jq '"# #\(.number) \(.title)\n\nラベル: \([.labels[].name] | join(", "))\n\n\(.body)\n\n" + ([.comments[] | "## コメント（\(.author.login)）\n\(.body)\n"] | join("\n"))' \
             > .factory-improve-issue.md
-          cat .factory-improve-issue.md
 
       - name: 改善を実装する
         uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114

@@ -31,6 +31,7 @@ jobs:
   cleanup:
     # 大掃除の PR 自身のマージでは動かさない（無限に続くのを防ぐ）
     if: >-
+      github.event.repository.private == true &&
       vars.FACTORY_AUTOMATION_ENABLED == 'true' &&
       (github.event_name == 'workflow_dispatch' ||
       (github.event.pull_request.merged == true && github.event.pull_request.head.ref != 'chore/notes-cleanup'))
@@ -122,6 +123,6 @@ jobs:
           if gh pr view "$CLEANUP_BRANCH" --json state -q .state 2>/dev/null | grep -q OPEN; then
             gh pr edit "$CLEANUP_BRANCH" --body-file "$RUNNER_TEMP/body.md"
           else
-            gh pr create --base master --head "$CLEANUP_BRANCH" \
+            gh pr create --base main --head "$CLEANUP_BRANCH" \
               --title "notes を大掃除する（$TRIGGER）" --body-file "$RUNNER_TEMP/body.md"
           fi

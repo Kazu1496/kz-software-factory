@@ -325,7 +325,7 @@ up_backend() {  # wt slot branch kind
   (cd "$wt" && env $(be_env "$n" "$db" "$product") uv run python manage.py migrate --noinput >"$STATE/logs/$name-migrate.log" 2>&1) \
     || { tail -20 "$STATE/logs/$name-migrate.log" >&2; die "migrate に失敗しました"; }
   # shellcheck disable=SC2046
-  start_proc "$name" "$wt" "$logf" env $(be_env "$n" "$db" "$product") uv run python manage.py runserver "0.0.0.0:$port"
+  start_proc "$name" "$wt" "$logf" env $(be_env "$n" "$db" "$product") uv run python manage.py runserver "127.0.0.1:$port"
   wait_port "$port" 120 "$name" "$logf"
   log "起動: BE $b → http://localhost:${port}（DB $db / Redis db $n / ログ ${logf}）"
   [ -s "$(default_file "$product")" ] || echo "$n" > "$(default_file "$product")"
