@@ -8,9 +8,13 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 WORKSPACE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(WORKSPACE / "factory" / "lib"))
@@ -27,6 +31,33 @@ def job(usd, kind="bugfix", risk="low", stage="done", practice=False, tasks=1, u
     if unknown:
         total["unknown_models"] = ["claude-new"]
     return {"kind": kind, "risk": risk, "stage": stage, "practice": practice, "tasks": tasks, "total": total}
+
+
+class PriceTest(unittest.TestCase):
+    PRICES = json.loads((WORKSPACE / "factory" / "config.json").read_text())["prices_usd_per_mtok"]
+
+    def test_current_models_are_priced(self):
+        # 100 万トークンずつ: (入力, 出力, 5 分の書き込み, 1 時間の書き込み, 読み込み)
+        cases = {"claude-opus-5-6": (4, 20, 5, 8, 0.2), "claude-opus-5-5": (4, 20, 5, 8, 0.2),
+                 "claude-sonnet-5-6": (2, 10, 2.5, 4, 0.1), "claude-sonnet-5-5": (2, 10, 2.5, 4, 0.1),
+                 "claude-fable-5-2": (8, 40, 10, 16, 0.2)}
+        for model, want in cases.items():
+            with self.subTest(model):
+                p = C.price_of(model, self.PRICES)
+                self.assertEqual((p["input"], p["output"], p["cache_write_5m"], p["cache_write_1h"], p["cache_read"]), want)
+
+    def test_synthetic_messages_are_not_an_unpriced_model(self):
+        with tempfile.TemporaryDirectory() as d:
+            jd, sub = Path(d) / "job", Path(d) / "tr" / "s" / "subagents"
+            sub.mkdir(parents=True)
+            lines = [{"type": "user", "message": {"content": f"Job folder: {jd}/."}}]
+            lines += [{"type": "assistant", "timestamp": "2026-12-01T00:00:00.000Z",
+                       "message": {"id": mid, "model": model, "usage": {"output_tokens": out}}}
+                      for mid, model, out in (("a", "claude-opus-5-6", 10), ("b", "<synthetic>", 0))]
+            (sub / "a.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
+            with mock.patch.dict(os.environ, {"FACTORY_TRANSCRIPTS": str(Path(d) / "tr")}):
+                msgs = C.messages(jd, self.PRICES)
+        self.assertEqual([m["model"] for m in msgs], ["claude-opus-5-6"])
 
 
 class SpreadTest(unittest.TestCase):

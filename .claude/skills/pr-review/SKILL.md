@@ -120,7 +120,9 @@ git -C repos/backend grep -n <symbol> FETCH_HEAD     # 呼び出し元を探す
 
 ### 1-d. 再レビュー（前回投稿した後に PR が更新されたとき）
 
-`content.json` に `previous_head`（前回投稿したレビューの head）を入れる。ページに「前回から」タブが出て、前回からの差分と、前回付けた行コメントの行方（該当箇所が変わった / 別の箇所だけ変わった / 変わっていない）と作者の返信が並ぶ。人は GitHub を開かずに直り具合を確かめられる。
+**ラウンド**: 投稿に成功すると、そのページの head がラウンドとして `$WORK/review.rounds.json` に確定する（ページのボタンはサーバが、会話からの投稿は Phase 4 の `record-post` が書く）。確定したページは読み取り専用になり、PR の head がそのラウンドの head から変わったら、次のラウンドとしてページを作り直す。投稿したかどうかは `review.rounds.json` で決める（無い前のページは `review.posted.json` から起こす。`review_store.read_rounds`）。
+
+`content.json` に `previous_head`（確定した最後のラウンドの head）を入れる。前回の `content.json` の `ai_findings` は引き継がず、指摘は出し直す（次の 1 つ目）。ページに「前回から」タブが出て、前回からの差分と、前回付けた行コメントの行方（該当箇所が変わった / 別の箇所だけ変わった / 変わっていない）と作者の返信が並ぶ。人は GitHub を開かずに直り具合を確かめられる。
 
 - 指摘は前回からの差分を中心に出す（前回と同じ指摘を繰り返さない。直っていない前回の指摘は「前回から」タブで見えるので、AI の指摘にはしない）
 - 前回の head が履歴に無い（force push・rebase）ときは、タブにその旨が出る。ファイルのタブで全体を読む
@@ -157,7 +159,7 @@ AI の指摘 N 件（must X / ask X / …）を差分の行の下に出してい
 
 ## Phase 3: 人が読む
 
-**採否を決めている間に PR が更新されたら**（まだ投稿していない）、ページを新しい head に合わせて作り直す。
+**採否を決めている間に PR が更新されたら**（まだ投稿していない）、ページを新しい head に合わせて作り直す。投稿してラウンドが確定したあとの更新は、付け替えではなく 1-d の再レビューにする（ページは「ラウンド N の投稿のあと PR が更新されました」と出して、ランチャーへ移る）。
 
 - ページは開いている間、2 分おきとタブに戻ったときにサーバの `GET /head` で PR の今の head を確かめる（gh は 60 秒に 1 回まで）。投稿が head の変化で断られたときも確かめ直す。変わっていれば上に帯を出して投稿を止め、サーバを `--rebuild-url <URL>` で起動していればその URL（定期タスクのランチャーの open の URL）へ移って作り直させる
 - 作り直しは `rebase-review.py`。前の head から今の head までの差分で、AI の指摘と人の行コメントの行を付け替え、更新で増えたファイルを末尾の step「更新で増えたファイル」に入れて同じパスへ再ビルドする。指摘の並び順（採否が付いている id）は変わらないので、決めた採否は残る。state を書き換えるので、ページのサーバを止めてから呼び、終わったら起動し直す
@@ -225,10 +227,11 @@ gh api --method POST "repos/$REPO/pulls/$N/reviews" --input "$WORK/review-payloa
 
 全体コメントも行コメントも空なら投稿しない（`APPROVE` だけのときは body 空で投稿してよい）。
 
-投稿したら計測に記録し、投稿した `lines`・`ai`・`submit` を state から `archived` へ移す（ページのボタンと同じ。サーバが動いていれば止めてから書き換える）。
+投稿したら計測に記録し、投稿の記録とラウンドの確定を行う。`record-post` は `review.posted.json` に足し、`review.rounds.json` にラウンドを確定し、投稿した `lines`・`ai`・`submit` を state から `archived` へ移す（ページのボタンと同じ。サーバが動いていれば止めてから書き換える）。
 
 ```bash
 python3 "$SKILL_DIR/metrics.py" posted --meta "$WORK/review.meta.json" --state "$WORK/review.state.json" --event <event> --url <html_url>
+python3 "$SKILL_DIR/review_store.py" record-post "$WORK/review.html" --event <event> --url <html_url>
 ```
 
 投稿したら、ターミナルに返すのは次だけ。

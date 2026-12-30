@@ -60,6 +60,7 @@ class PostedCase(FactoryCase):
         path = self.work / "job" / "job.json"
         job = json.loads(path.read_text())
         job["tasks"]["calc"]["pr"] = self.PR
+        job["ci"] = {"round": job["review_round"], "failed": {}}  # PR の CI は通った（job ci のテストは test_ci_wait.py）
         path.write_text(json.dumps(job))
         self.restamp()
         if not plan:

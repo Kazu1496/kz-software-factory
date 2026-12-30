@@ -36,6 +36,12 @@ factory/bin/dashboard --ensure --open
 
 job には種別（feature / bugfix / refactor。設計ゲートで固定）があり、受け入れテスト・回帰の E2E・テストの範囲・レビュアー・approver・周回の上限が種別で変わる（`factory/config.json` の `kinds`）。どれを流すかは `job next` が決めるので、種別を見て自分で工程を足し引きしない。
 
+`job status` に「軽い道」と出る job（plan の `## 道` が `light`）は、統合の gate・受け入れテスト・approver・レビュー画面を通らず、コードのレビュー 1 回で PR に進む。手順は同じで、`job next` の行に従うだけ。違うのは次の 3 つ。
+
+- `advance integrating  # 軽い道の条件から外れた…` が出たら、そのまま実行する（今の道に戻り、足りない検証を通る）。自分で軽い道に戻す・条件を緩めることはしない
+- レビューの CHANGES で直したあとは、レビューの行がもう出ない（gate・CI・人の PR レビューが見る）
+- `ci` が通るまで `advance done` は拒否される（ほかの job と違い、人が理由を渡しても通らない）
+
 **`factory/bin/auto <job>` を打つ**（タイムアウトは 600000 ms）。`job next` の行のうち判断の要らないもの（タスクの gate とその結果での `task done`・`task build`、統合の gate、理由の要らない `advance`、`env down`）をまとめて実行し、1 行目に `# 実行した: …` を、そのあとに残った `job next` の行を出す。**残った行だけを実行する**（表の `gate`・`advance`・`env down` は auto が済ませるので、ふつうは出ない）。gate が FAIL なら `resume <task>` の行が出るので、builder を再開し `tasks/<task>/round-<N-1>/checks.md` と `checks.log` を読んで直させる。`job next` を直接打つのは状態を見るときだけ。自分で順番を判断しない。`start` や `design-accept` が複数出たら、エージェントの起動は **1 つのメッセージにまとめて並列に**する。
 
 | 行 | やること |
@@ -53,6 +59,8 @@ job には種別（feature / bugfix / refactor。設計ゲートで固定）が�
 | `wait attack <a>` | 何もしない（敵役の完了を待つ）。書かずに終わった・セッションが変わったなら `job started <job> attack-<a> --again` で起動し直す |
 | `approve <model>` | `factory/bin/job started <job> approve` → `factory-approver` を `<model>` でバックグラウンドで起動。プロンプトは `factory/bin/job brief <job> review approve` の出力をそのまま |
 | `wait approve` | 何もしない（approver の判断を待つ）。書かずに終わった・セッションが変わったなら `job started <job> approve --again` で起動し直す |
+| `ci` | `factory/bin/job ci <job>` を **`run_in_background` で**実行（PR の CI が終わるのを待つ。gate はテストを絞っているので、app 全体は CI で確かめる。パックの `ci_checks` があれば、結果を左右するのは `ci_checks`・`ci_also`（手で起動した CI は `ci_dispatch` の `jobs`・`also`）に当たるチェックだけ。通過を知らせるときは、出力の「見たチェック」と「見ていないチェックで通っていないもの」をそのまま写す。PR の向き先でテストの CI が自動で動かないときは、パックの `ci_dispatch` の CI を PR のブランチで起動して、それも待つ）→ 終わったら `job next`。exit 1 は落ちたチェックを feedback にして作り直しへ戻した（builder を再開する）。exit 2（90 分で終わらない・作り直しの上限）は、出力を理由にして `advance needs-human` |
+| `wait ci` | 何もしない（`job ci` の完了の通知を待つ）。セッションが変わって通知が来ないなら `job ci <job>` を流し直す |
 | `review-page <task> <model>` | `factory/bin/job review-page <job> <task>`（ページの材料を用意する）→ `factory-review-page` を `<model>` でバックグラウンドで起動し、名前を `review-page-<task>` にする。プロンプトは出力をそのまま（`review-page` の行が複数なら 1 つのメッセージで並列に）。返事が `STATUS: BLOCKED` なら理由を人に伝える（job は止めない。人は `/pr-review <URL>` でも見られる） |
 | `wait review-page <task>` | 何もしない（ページの組み立てを待つ）。書かずに終わった・セッションが変わったなら `job review-page <job> <task> --again` で起動し直す。組み立てたら（`review.data.json` ができたら）行が消える。サーバは立てない（人はダッシュボードのレビュー画面で見る） |
 | `sync-tickets <チケット>...` | チケットのステータスを、パックの対応表に沿って進める（下の「チケットのステータス」）。ほかの行と並べて先に済ませてよい（job は止まらない。ただし `advance done` は記録が無いと拒否する） |
@@ -72,7 +80,11 @@ job には種別（feature / bugfix / refactor。設計ゲートで固定）が�
 | `regress` | `factory/bin/gate <job> --regression` を **`run_in_background` で**実行（bugfix の回帰の E2E。plan の「## 回帰の範囲」のシナリオを、起動した画面に対してパックの regression-e2e アダプタで流す）→ 終わったら `job next`。終了コード 2（シナリオのリポ・.env のひな形が無いなど前提の不足）なら、出力を理由にして `advance needs-human` |
 | `wait regress` | 何もしない（回帰の E2E の完了を待つ） |
 | `wait accept` | 何もしない（runner の完了を待つ）。runner が result.md を書かずに終わった・セッションが変わったなら、`job accept-start <job> --again` で起動し直す |
-| `env down` | `factory/bin/job env <job> down` |
+| `env before` | `factory/bin/job env <job> before` を**バックグラウンドで**実行（PR に載せる「前」の画面を、変更の前の中身で並べて起動する）。終わったら `job next`。拒否は理由を `advance needs-human` に渡す |
+| `shots <model>` | `factory/bin/job shots-start <job>` → `factory-pr-shots` を `<model>` でバックグラウンドで起動し、名前を `pr-shots` にする。プロンプトは出力をそのまま |
+| `wait shots` | 何もしない（撮影の完了を待つ）。`shots.json` を書かずに終わった・セッションが変わったなら、`job shots-start <job> --again` で起動し直す |
+| `resume shots` | `factory/bin/job shots-check <job>` の出力をそのまま渡して `pr-shots` を再開する。セッションが変わったなら `--again` で起動し直す。2 回直しても通らなければ、出力を理由にして `advance needs-human` |
+| `env down` | `factory/bin/job env <job> down`（変更の前の画面も一緒に片付く） |
 
 1 つ実行したら、もう一度 `factory/bin/auto <job>` を打つ。**エージェントが走っている間は待たずにターンを終える**（1 行の状況だけ書く）。完了の通知か、設計セッションからの「答えた」の知らせが来たら、その job の `factory/bin/auto` から続ける（答えで作り直すタスクは `reopen` か `advance building` で出てくる）。
 
@@ -120,8 +132,11 @@ EOF
 
 ## 終わり方
 
-- `wait human`（human-review）: `review-page` の行が無くなってから（PR ごとのレビュー画面のデータができてから）、PR の URL を一覧にし、「ダッシュボードの job のカード（か引き出し）の『レビュー →』から PR ごとのレビュー画面を開き、AI の指摘を採否して『PR に投稿する』で投稿する（採用したものだけが投稿される。Comment なら『このあと』で直してもらうか OK かを選ぶ。投稿は設計セッションが `job take-review` で反映し、直すものは原文のまま作り直しに回る）。`job next` に `wait step before-done` が出ていれば、その工程の skill（行の説明にあるコマンド）を設計セッションで回してから done にする（記録が無いと `advance done` が拒否する）。OK なら `factory/bin/job advance <job> done`（マージはしない）、直してほしいことは `/factory` に伝える」と伝える。練習の job（PR が無い）はページを作らない。`factory/bin/job cost <job>` のコストの目安も添える。`advance done` が spec-sync.py で拒否されたら、PRD・SRS・DD への反映が残っていると伝える。done にしたら `factory/bin/job cleanup <job>` で worktree・ブランチ・テスト DB を片付ける（移行前に /pr-review で配信していたページのサーバは `advance done`・`cleanup` が止める）
-- `wait human`（needs-human）: 何で止まったか（`job.json` の `needs_human.reason`、`tasks/<task>/blocked.md`、builder の BLOCKED なら build.md の `## Blocked`、approver の ESCALATE なら `approve/round-<N>/decision.md` の「人に確かめること」）を 1〜2 行で伝える。設計セッションの `job watch` にも届く。統合の gate の失敗がタスクではなく factory・環境の側にあり、それが直ったら、タスクを作り直さずに `factory/bin/job advance <job> integrating`（タスクがすべて done のときだけ通る。統合の round が 1 つ進み、統合の起点を計算し直す）→ `factory/bin/gate <job> --integration` でやり直す
+- `wait human`（human-review）: `review-page` の行が無くなってから（PR ごとのレビュー画面のデータができてから）、PR の URL を一覧にし、「ダッシュボードの job のカードか job の画面の『レビュー →』から PR ごとのレビュー画面を開き、AI の指摘を採否して『PR に投稿する』で投稿する（採用したものだけが投稿される。Comment なら『このあと』で直してもらうか OK かを選ぶ。投稿は設計セッションが `job take-review` で反映し、直すものは原文のまま作り直しに回る）。`job next` に `wait step before-done` が出ていれば、その工程の skill（行の説明にあるコマンド）を設計セッションで回してから done にする（記録が無いと `advance done` が拒否する）。OK なら `factory/bin/job advance <job> done`（マージはしない）、直してほしいことは `/factory` に伝える」と伝える。練習の job（PR が無い）はページを作らない。`factory/bin/job cost <job>` のコストの目安も添える。`advance done` が spec-sync.py で拒否されたら、PRD・SRS・DD への反映が残っていると伝える。done にしたら `factory/bin/job cleanup <job>` で worktree・ブランチ・テスト DB を片付ける（移行前に /pr-review で配信していたページのサーバは `advance done`・`cleanup` が止める）
+- `wait human`（human-review）で行に「軽い道」とある: レビュー画面は無い。PR の URL を出し、「GitHub の PR で見て、直してほしいことは PR にコメントする（反映は `factory/bin/job feedback <job> --from-review <PR の URL>`）。CI が通っていて OK なら `advance done`」と伝える。コストの目安と cleanup は上と同じ
+- `wait human`（needs-human）: 何で止まったか（`job.json` の `needs_human.reason`、`tasks/<task>/blocked.md`、builder の BLOCKED なら build.md の `## Blocked`、approver の ESCALATE なら `approve/round-<N>/decision.md` の「人に確かめること」）を 1〜2 行で伝える。人が決めて作り直しが要らないなら、設計セッションが `factory/bin/job resolve` で先へ進める（approver の ESCALATE も、人が見送ると決めたレビュアーの CHANGES も、答えで plan の文言だけが変わって周回の上限で止まったタスクも。オーケストレーターは自分で resolve しない）。設計セッションの `job watch` にも届く。統合の gate の失敗がタスクではなく factory・環境の側にあり、それが直ったら、タスクを作り直さずに `factory/bin/job advance <job> integrating`（タスクがすべて done のときだけ通る。統合の round が 1 つ進み、統合の起点を計算し直す）→ `factory/bin/gate <job> --integration` でやり直す
+- `advance human-review` の出力に「前後のスクリーンショットの表を人が足す」が出たら、対象の PR を添えて人に伝える（factory が起動できない画面。`rules/pr-screenshots.md`）
+- 前後のスクリーンショットが撮れずに止まったときは、人が決める。原因を直して撮り直すなら `job advance <job> integrating`。撮らずに進めるなら、理由を stdin で `job shots-skip <job>` に渡してから `job advance <job> integrating`（理由が PR に載る）。オーケストレーターは自分で shots-skip を打たない
 - 人の指摘を受けたら、言葉をそのまま stdin で渡す:
 
 ```bash

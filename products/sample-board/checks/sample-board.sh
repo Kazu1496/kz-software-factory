@@ -1,32 +1,38 @@
 #!/bin/sh
 # sample-board のタスクのチェック。bin/gate がタスクの worktree を作業ディレクトリにして実行する。
-# 依存パッケージは持たない（Node 18 以上の標準だけ）。src/ の .js と、.html の <script> の構文を確かめ、
-# test/ のテストを node --test で流す（Apps Script の SpreadsheetApp・Session・LockService はテストでスタブにする）。
+#
+# - npm run check（整形・lint・型・使っていないコード・スペル・vitest）。
+#   ミューテーションテストと DynamoDB の結合テスト（Docker が要る）は CI（.github/workflows/check.yml）に任せる
+# - E2E（npm run check:e2e）: Playwright で手元のサーバーを流す
 #
 # 使い方: sample-board.sh <起点> <未使用> [<テスト>...]
-#   テスト: 渡されたらそのファイルだけ、無ければ test/ 全部
+#   テスト: 渡されたら、vitest run でそのファイルだけ（lint・型は流す）。無ければ全部
+#   FACTORY_SKIP_LINT=1: テストだけ（vitest）
 # 終了コード: 0 = 通過 / 1 = 失敗
 set -eu
 shift 2
+here=$(dirname "$0")
 
-echo "\$ node --check src/**/*.js"
-find src -name '*.js' -type f 2>/dev/null | while read -r f; do node --check "$f"; done
-
-echo "\$ <script> の構文を確かめる（src/**/*.html）"
-find src -name '*.html' -type f 2>/dev/null | while read -r f; do
-  node -e '
-    const fs = require("fs");
-    const html = fs.readFileSync(process.argv[1], "utf8");
-    const re = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
-    let m, i = 0;
-    while ((m = re.exec(html))) { i++; try { new Function(m[1]); } catch (e) { console.error(process.argv[1] + ": <script> " + i + ": " + e.message); process.exit(1); } }
-  ' "$f"
-done
-
+sh "$here/node-modules.sh"
 if [ "$#" -gt 0 ]; then
-  echo "\$ node --test $*"
-  node --test "$@"
-elif [ -d test ]; then
-  echo "\$ node --test test/"
-  node --test test/
+  if [ "${FACTORY_SKIP_LINT:-}" != 1 ]; then
+    for s in check:format check:lint check:types check:unused check:spell; do
+      echo "\$ npm run $s"
+      npm run --silent "$s"
+    done
+  fi
+  echo "\$ vitest run $*"
+  TZ=UTC npx vitest run "$@"
+elif [ "${FACTORY_SKIP_LINT:-}" = 1 ]; then
+  echo "\$ npm run check:test"
+  npm run --silent check:test
+else
+  echo "\$ npm run check"
+  npm run --silent check
+fi
+
+if [ "${FACTORY_SKIP_LINT:-}" != 1 ]; then
+  npx playwright install chromium >/dev/null
+  echo "\$ npm run check:e2e"
+  npm run --silent check:e2e
 fi

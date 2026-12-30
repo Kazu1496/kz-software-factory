@@ -7,7 +7,7 @@
 plan-*.md に次がそろったら、人に「設計 OK」をもらってから job を作る。
 
 - `## 受け入れ条件`（AC-n）・`## 外部前提の確認`・`## リスク`（low / medium / high）
-- `## 影響面`（money / auth / pii / ui / none のうち当てはまるもの）。レビュアーがこれで決まる: money・auth・pii → お金・権限・個人情報のレビュー（opus）、ui → 使い勝手のレビュー
+- `## 影響面`（money / auth / pii / ui / none のうち当てはまるもの）。レビュアーがこれで決まる: money・auth・pii → お金・権限・個人情報のレビュー、ui → 使い勝手のレビュー。個人情報（それに相当するものを含む）の列を受け取る・返す・ログや外部連携に渡すなら pii を書く（書き忘れると、コードのレビュアーが気づいたときしか、露出とマスクを見るレビュアーが入らない）。受け取るなら、リクエストのログのマスクの設定のファイルも担当パスに入れる（無いと、漏れを見つけてもこの job で直せない）
 - `## タスク分割`（1 タスク = 1 リポ・1 ブランチ・1 PR）:
 
 ```markdown
@@ -43,11 +43,7 @@ factory/bin/job create <チケット>/<slug> [--product <名前>]
 - `--product` は、チケットの種別に合うパックが複数あるときに付ける（設計で決めたプロダクト。job.json に残り、以後の工程と `/factory run` はそれを使う）。合うパックが 1 つなら省いてよい
 - パックに `requirement` がある（SAMPLE）なら、work が実装する要件のチケット（REQ）を `factory/bin/job requirement <チケット>/<slug>` で記録してから create する（引数なしで記録と抜けを出す）。資産計上の判断の依頼（Slack）の送り方は、パックの `requirement.guide`。依頼は plan の大枠が決まった時点で先に送ってよい（create まで待たない）
 
-拒否されたら、理由の一覧を人と直してからやり直す。通ったら、出力の「チケットのステータスを進める」に沿って、チケットを job create の時点のステータスに進める（SAMPLE はサブタスクと案件を IMPLEMENTATION。手順は `.claude/skills/factory/SKILL.md`「チケットのステータス」。`job ticket-status <job>` で対象と遷移、済んだら `--synced`）。進めないまま factory を起動しても、`job next` の `sync-tickets` に出て factory が進める。続けて、ダッシュボードの「ジョブ」の木に出すチケットの種類・件名・親を記録する（`factory/bin/job ticket-tree <job>` が未記録のチケットを出すので、Jira（MCP）で issuetype・summary・parent を引き、親もエピックまでたどって `--set` で渡す。同じ親の、work の無い兄弟の案件も足してよい）。そのあと、**このセッションから factory のセッションを Sonnet で起動する**（人にモデルを指定させない。skill の `model` は `/factory` を打ったターンにしか効かず、待ちのあとのターンは起動したセッションのモデルに戻るため）。
-
-- 人に「`<チケット>/<slug>` を factory で回してよいか」を 1 行で確かめ、OK なら起動する
-- デスクトップアプリ: `start_session`（`initiation: user_asked`・`context: fresh`・`model: claude-sonnet-5-5`・`use_worktree: false`（job のスクリプトがワークスペースのルートで worktree を作るため）・`name: factory-<チケットの番号>`）。`prompt` は `/factory run <チケット>/<slug>`、`background` に job の概要（タスク・種別・リスク）を書く
-- CLI: 人に `claude --model sonnet` で新しいセッションを開いて `/factory run <チケット>/<slug>` を打ってもらう
+拒否されたら、理由の一覧を人と直してからやり直す。通ったら、出力の「チケットのステータスを進める」に沿って、チケットを job create の時点のステータスに進める（SAMPLE はサブタスクと案件を IMPLEMENTATION。手順は `.claude/skills/factory/SKILL.md`「チケットのステータス」。`job ticket-status <job>` で対象と遷移、済んだら `--synced`）。進めないまま factory を起動しても、`job next` の `sync-tickets` に出て factory が進める。続けて、ダッシュボードの「ジョブ」の木に出すチケットの種類・件名・親を記録する（`factory/bin/job ticket-tree <job>` が未記録のチケットを出すので、Jira（MCP）で issuetype・summary・parent を引き、親もエピックまでたどって `--set` で渡す。同じ親の、work の無い兄弟の案件も足してよい）。そのあと、人に実行の合意を確認し、別セッションで `python3 -m factory.orchestrate <チケット>/<slug>` を起動する。Claude の start_session で直接 /factory run を起動しない。オーケストレーターは GPT-6 Sol、ワーカーは GPT-6 Astra を使う。
 
 ### 依存先がマージされたら
 
@@ -69,9 +65,11 @@ builder の問いは `questions/Q-<n>.md` に起票され、open-questions.md �
   - job を省いて全 job を見張り、grep で絞らない。知らせ済みの記録は job ごとに 1 つで見張り同士が共有するので、ほかの設計セッションの job の知らせを先に読んで捨ててしまう
   - Monitor では張らない。Monitor は 30 分で切れ、切れているあいだのダッシュボードの答え・投稿が誰にも届かない（架空の例。利用先で確認する）
   - done の job の PR が Approve・マージされたら `<job> TICKETS（…）` も届く（after-pr.md「チケットのステータス」）
+  - 張り直し忘れは Stop hook（`scripts/harness/watch-guard.py`）が止める。このセッションが張った job の見張りが死んでいると、止まる前に張り直しを求められる（#249）
+  - POSTED・REPLY・REVIEW-OK は、片付く（take-review・job answer・before-done を始める）まで 30 分おきに `<job> REMIND（…）: <元の知らせ>` で 3 回まで届き直す。届いたら元の知らせと同じに対応する。人の判断を待っているだけなら、そう伝えて張り直す
 - 張れないときは、人との会話の区切りごとに `factory/bin/job watch <チケット>/<slug> --once` を流す
 - 届いたら人に見せる。blocking を先に。中身は `questions/Q-<n>.md`（選択肢・仮決定・違ったときの影響）
-- 人はダッシュボード（`factory/bin/dashboard`。job のカードを開くと上に「答えの無い問い」が出る）からも答えられる
+- 人はダッシュボード（`factory/bin/dashboard`。job のカードを開くと右の列に「答えの無い問い」が出る）からも答えられる
   - 新しい問い・判断待ち・PR は、ダッシュボードが人に通知する（ブラウザの通知。タブを閉じていれば macOS の通知）。設計セッションの `job watch` はそのまま張っておく
   - 「仮決定どおり」はダッシュボードが `job answer --matches` まで済ませる。`job watch` が `<job> A-<n> ANSWERED Q-<n>（ダッシュボードから仮決定どおり）: …` で知らせる。job が needs-human で、止まった理由がその問いだけなら `job feedback` で building に戻す。factory のセッションが `wait answers` で止まっていれば、答えが届いたと知らせる（どちらも、知らせないと job は進まない）
   - 仮決定と違う答えは `job reply` で記録され、問いは OPEN のまま。`job watch` が `<job> Q-<n> REPLY（plan を直して job answer）: <答えの 1 行目>` で知らせる。中身は `questions/Q-<n>.reply.md`。下の「3. 答える」の「仮決定と違う」の手順で、plan を直してから `job answer` する
@@ -109,6 +107,7 @@ EOF
 
 `answer` は plan を `spec-v<N+1>` に固定し、open-questions.md の行を `確定` にし、DD 直下の spec-changes.md に 1 行足す（plan は「済」、ほかの文書は「未」。PRD・SRS・DD に反映したら直す）。答えの 1 行目が台帳と spec-changes.md の要約になる。
 
+- 作り直すのは、問いを出したタスクと、直した plan の行（AC の行・タスク分割の行・`- <タスク>` で始まる説明）が触れるタスクと、その上に積んだ後続だけ。API 契約や前提のように、どのタスクのものか決まらない行を直したときと、作り直すタスクに依存だけしているタスクがあるときは、`answer` が拒否してタスクの名前を出す。タスクごとに、直すものがあれば `--rework <タスク>`、無ければ `--keep <タスク>` を付けて打ち直す（迷ったら `--rework`）
 - タスク分割（担当パス・依存・ブランチ・AC の割り当て）が変わる答えは拒否される。設計からやり直す（下の「設計からやり直す」）
 - **API 項目が変わる答え**（FE タスクが前提にしている API の形が変わる）も、スクリプトは止めないが、同じく設計からやり直す
 - 答えられるのは done になる前の job だけ
@@ -124,6 +123,22 @@ approver の ESCALATE で、人が決めた結果「作り直しは要らない�
 
 ```bash
 factory/bin/job resolve <チケット>/<slug> <<'EOF'
+EOF
+```
+
+レビュアーの CHANGES で止まった（レビューの周回の上限で needs-human、または reviewing のまま同じ指摘が繰り返される）とき、人が指摘を見送ると決めたら、同じ `job resolve` で先へ進める。`job feedback` はレビュアーに届かない（builder の作り直しになり、次の round のレビューがまた同じ指摘を出す）。見送りはその round のレビューだけに効き、approver を通す job は approving（approver はプロンプトの `Waived:` で見送りを知る）、通さない job は PR へ進む:
+
+```bash
+factory/bin/job resolve <チケット>/<slug> <<'EOF'
+tests/test_x.py の指摘は元の PR の範囲なので見送る（この job の担当パスの外）
+EOF
+```
+
+答えで plan の文言だけを直したのに、作り直しが周回の上限で止まった（タスクから needs-human）とき、今の実装のままでよいと人が決めたら、これも `job resolve` で先へ進める。レビュアー全員が今のコードを PASS していて、そのあとの答えで変わったのが文言だけ（タスク分割・AC の id・種別・リスク・影響面・回帰の範囲・API 契約は同じ）のときだけ通る。レビューのあとに変わった仕様の差分が出るので、今の実装と食い違わないかを確かめて人に見せる（approver もプロンプトの `Resolved:` で同じ差分を読む）:
+
+```bash
+factory/bin/job resolve <チケット>/<slug> <<'EOF'
+AC-8 の文言を実装に合わせただけなので、作り直さない
 EOF
 ```
 
@@ -173,6 +188,7 @@ EOF
 job が human-review になったら（`job watch` は知らせないので、factory のセッションの報告か `factory/bin/job status` で気づく）、次の順に進める。
 
 1. 人は PR ごとのレビュー画面（ダッシュボードの job のカードの「レビュー →」。factory が組み立て、ダッシュボードが出す）で採否を決めて「PR に投稿する」で投稿する。**投稿の反映は下の「5-1. ページからの投稿を反映する」**。ページの外（GitHub・会話）で受けた指摘は、言葉をそのまま `factory/bin/job feedback`（作り直し）
+   - **軽い道の job はレビュー画面が無い**。人は GitHub の PR で見て、指摘は PR のコメントから `factory/bin/job feedback <チケット>/<slug> --from-review <PR の URL>` で反映する。plan（spec）を直して条件から外れると今の道に戻り、レビュー画面もできる。PR の CI が通るまで `advance done` は拒否される
 2. パックが before-done に skill を宣言していれば（`product.json` の `steps`。SAMPLE・sample-secondary はテストチケットの `/sample-test-ticket <job>` → feature 環境の `/sample-feature-env <job>`。並べた skill は順に回す）、**done の前に**このセッションで回す。全 PR が OK になると `job watch` が `<job> REVIEW-OK（before-done: <工程>）: <コマンド> を回す` で知らせるので、**届いたら人に聞かずにすぐ回し始める**（1 つ目を記録すると次の skill の分が届く。作り直して OK になり直したら、もう一度 1 つ目から届く。流し直す）（[after-pr.md](after-pr.md)「done の前」）。skill が最後に `job step <job> before-done done` で記録するまで `advance done` は拒否される。画面は `factory/bin/job env <チケット>/<slug> up` で統合ブランチを起動し、終わったら `env down`。NG は `job feedback` で factory に戻せる（feedback は画面を止めて作り直しへ）。操作マニュアルを本実装の画面で撮るのもここ
 3. OK なら `factory/bin/job advance <チケット>/<slug> done`（マージはしない）。spec-changes.md に「未」が残っている・job create の時点のチケットのステータスを記録していない（`job ticket-status`）と done にできない。done の出力に「チケットのステータスを進める」が出たら（SAMPLE はサブタスクを Waiting Review。🔴 人の OK で進めてよいのはここまで）、同じ手順で進めて `--synced` で記録する。done で統合ブランチの画面・開発 DB・スロットは消える（受け入れテストで作ったデータも消える）
 4. `factory/bin/job cleanup <チケット>/<slug>` で worktree・ブランチ・テスト DB を片付ける
@@ -190,6 +206,7 @@ factory/bin/job take-review <チケット>/<slug>
 - **直す**: 投稿の原文（全体コメント・行コメント。バッジ付き）が、その PR のタスクへの `feedback-<k>.md` になり、job は building に戻る（must・imo・nits は直す、ask はコードで答えるか理由を build.md に、next は直さない）。人の言葉を書き直さない・要約しない。反映したら factory のセッションに知らせる（SendMessage）
 - **OK**: 記録だけ。全 PR が OK になると `take-review` が「全 PR が OK」と出し、`job watch` が REVIEW-OK を知らせる。before-done（テストチケット）をすぐ回し、**done は人が決めて** `job advance done` を打つ（take-review は done にしない）
 - 「このあと」の分からない Comment（前の版のページで投稿した）は拒否される。人に確かめて `job take-review <job> <task>=fix|ok`
+- 答えの無い問い・反映していない答えが残っている・CI が通っていないときも `advance done` は拒否される。CI の失敗がこの変更と関係ないと人が確かめたなら、理由を stdin で渡す
 - 反映していない投稿があると `advance done` は拒否される。作り直し中に別の PR へ投稿が来たら、human-review に戻ったときにもう一度知らせるので、そこで反映する
 - `WARN <task>: 担当パスの外のファイルへの行コメント` が出たら、下の「担当パスの外を直す」を先に見る
 

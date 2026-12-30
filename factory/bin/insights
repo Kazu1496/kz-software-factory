@@ -3,7 +3,7 @@
 
 使い方:
   factory/bin/insights [--job <チケット>/<slug>] [--no-practice]   job ごと・工程ごとの介入を表で出す
-  factory/bin/insights --json [...]                                 同じものを JSON で（ダッシュボードの /api/interventions と同じ形）
+  factory/bin/insights --json [...]                                 同じものを JSON で
   factory/bin/insights findings [--json] [--no-practice]            複数の job にまたがる改善の種（Issue の候補）
   factory/bin/insights escapes [--json] [--no-practice] [--job ...] 人の PR レビューの指摘のうち、自律のレビューが拾えなかったもの（すり抜け）
   factory/bin/insights costs [--json] [--no-practice] [--job ...]   ステップ（工程）・エージェント・モデルごとのトークンとコスト、
@@ -86,7 +86,7 @@ def job_files(only=None, practice=True):
 
 
 def cost_report(only=None, practice=True):
-    """ステップ（工程）・エージェント・モデル・job ごとのコスト。ダッシュボードの /api/costs と同じ形。"""
+    """ステップ（工程）・エージェント・モデル・job ごとのコスト。"""
     pairs = job_files(only, practice)
     msgs = C.messages_all([jd for jd, _ in pairs], PRICES)
     stages = {s: C.empty() for s in I.STAGES}
@@ -117,7 +117,7 @@ def cost_report(only=None, practice=True):
         C.merge(first, j_first)
         C.merge(rework, j_rework)
         total = tl["cost"]["total"]
-        kind = job.get("kind") or "feature"
+        kind = (job.get("kind") or "feature") + ("（軽い道）" if job.get("lane") == "light" else "")  # 工程が違うので混ぜて比べない
         k = by_kind.setdefault(kind, {"jobs": 0, **C.empty()})
         k["jobs"] += 1
         C.merge(k, total)
@@ -209,7 +209,7 @@ def hours(sec):
 
 
 def print_table(rep):
-    head = ["job"] + [st["label"] for st in rep["stages"]] + ["人待ち", "自律"]
+    head = ["job"] + [st["label"] for st in rep["stages"]] + ["人待ち", "止まり", "自律"]
     rows = []
     for j in rep["jobs"]:
         cells = []
@@ -218,9 +218,9 @@ def print_table(rep):
             cells.append(f"{c['heavy']}/{c['light']}" if c["heavy"] or c["light"] else "·")
         a = j["totals"]["autonomy"]
         rows.append([j["id"] + ("（練習）" if j["practice"] else "")] + cells
-                    + [hours(j["totals"]["wait_sec"]), f"{a:.0%}" if a is not None else "-"])
+                    + [hours(j["totals"]["wait_sec"]), hours(j["totals"]["stall_sec"]), f"{a:.0%}" if a is not None else "-"])
     t = rep["stage_totals"]
-    rows.append(["合計"] + [f"{t[st['id']]['heavy']}/{t[st['id']]['light']}" for st in rep["stages"]] + ["", ""])
+    rows.append(["合計"] + [f"{t[st['id']]['heavy']}/{t[st['id']]['light']}" for st in rep["stages"]] + ["", "", ""])
     widths = [max(len(str(r[i])) for r in [head] + rows) for i in range(len(head))]
     for r in [head] + rows:
         print("  ".join(str(c).ljust(w) for c, w in zip(r, widths)))
@@ -230,6 +230,8 @@ def print_table(rep):
     print(f"\njob {len(rep['jobs'])} 件（done {done} 件・取り下げ {abandoned} 件・途中 {len(rep['jobs']) - done - abandoned} 件。"
           f"途中の job の · はまだ数えていない）{note}")
     print("セルは 重い/軽い（重い = 作り直しを伴う介入: 答えで作り直し・止まりを動かした・PR レビューで差し戻し。軽い = 仮決定どおりの確認）")
+    print("止まり = 記録が長く空いた時間（未起動・セッションの停止・長いレビュー待ち。人待ちと重なる分は除く。factory/lib/stall.py）。"
+          "自律 = 人待ちでも止まりでもない割合")
 
 
 def print_findings(found):

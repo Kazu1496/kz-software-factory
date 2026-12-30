@@ -12,6 +12,7 @@ job のものとみなす。作り直しでは同じ builder を再開する（�
 トランスクリプトの書式は文書化されていない。読めない行は飛ばす。
 """
 
+import itertools
 import json
 import os
 import re
@@ -136,7 +137,7 @@ def _cached(path, read):
 def _read_subagent(path):
     """(最初のプロンプト, agent, task, {message id: メッセージ})。job の brief でなければメッセージは読まない。"""
     with open(path) as f:
-        prompt = _prompt(json.loads(f.readline()))
+        prompt, skipped = _first_prompt(f)
         if "Job folder: " not in prompt:
             prompt += _briefs_named(prompt)
         if "Job folder: " not in prompt:
@@ -145,8 +146,30 @@ def _read_subagent(path):
         meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
         task = TASK.search(prompt)
         bucket = {}
-        _collect(f, bucket)
+        _collect(itertools.chain(skipped, f), bucket)
     return prompt, meta.get("agentType") or "unknown", task.group(1) if task else None, bucket
+
+
+PROMPT_SCAN_LINES = 50
+
+
+def _first_prompt(f):
+    """(最初の user メッセージのテキスト, それまでに読み飛ばした行)。1 行目が attachment（queued_command）の
+    トランスクリプトがあるので、テキストのプロンプトを持つ user の行まで飛ばす（#453）。飛ばした行も集計に回す。"""
+    skipped = []
+    for line in f:
+        skipped.append(line)
+        try:
+            d = json.loads(line)
+        except ValueError:
+            d = {}
+        if d.get("type") == "user":
+            prompt = _prompt(d)
+            if prompt.strip():
+                return prompt, skipped
+        if len(skipped) >= PROMPT_SCAN_LINES:
+            break
+    return "", skipped
 
 
 BRIEF_PATH = re.compile(r"(/[^\s`'\"（）()]+\.(?:txt|md))")
@@ -209,6 +232,8 @@ def _collect(f, bucket):
         if d.get("type") != "assistant":
             continue
         m = d.get("message", {})
+        if (m.get("model") or "").startswith("<"):  # <synthetic>: API を呼ばずに Claude Code が書いた応答
+            continue
         mid, u = m.get("id"), m.get("usage") or {}
         if mid in bucket and u.get("output_tokens", 0) < bucket[mid]["_out"]:
             continue

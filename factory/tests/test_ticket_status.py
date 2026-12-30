@@ -6,6 +6,7 @@ PR の Approve・マージは、PATH の先頭に置いた偽の gh が返す。
 
 import json
 import os
+import shutil
 import stat
 from pathlib import Path
 
@@ -70,6 +71,7 @@ class TicketStatusTest(FactoryCase):
         path = self.work / "job" / "job.json"
         job = json.loads(path.read_text())
         job["tasks"]["calc"]["pr"] = "https://github.com/o/backend/pull/42"
+        job["ci"] = {"round": job["review_round"], "failed": {}}  # PR の CI は通った（job ci のテストは test_ci_wait.py）
         path.write_text(json.dumps(job, ensure_ascii=False))
         self.restamp()
 
@@ -110,6 +112,21 @@ class TicketStatusTest(FactoryCase):
         out = self.status()
         self.assertIn("IMPLEMENTATION →「レビュー依頼中」→ Waiting Review", out)
         self.assertNotIn("WAITING MERGE", out)
+
+    def test_done_does_not_need_the_task_worktree(self):
+        # #462: PR のマージのあとにタスクの worktree が片付けられていても、advance done は Traceback にならない
+        self.to_human_review()
+        self.finish_steps()
+        self.job("ticket-status", JOB_ID, "--synced")
+        self.fake_pr_url()
+        self.env.pop("FACTORY_DRY_REMOTE")
+        wt = self.wt()
+        shutil.rmtree(wt)
+        self.assertFalse(wt.exists())
+        r = self.job("advance", JOB_ID, "done")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(self.state()["stage"], "done")
 
     def test_review_and_merge_come_only_from_github_facts(self):
         self.to_human_review()
@@ -236,18 +253,14 @@ class TicketStatusTest(FactoryCase):
         self.assertIn("TASK-9050（設計。タスク calc）: Design Review まで", out)
         self.assertIn("To Do →「設計着手」→ デザイン →「デザインレビュー」→ Design Review", out)
 
-    def test_done_is_refused_until_the_design_ticket_is_finished(self):
-        # 設計チケットが完了していないと、案件を Waiting Review にしても自動化に差し戻される
+    def test_design_ticket_is_not_taken_past_design_review_when_the_pr_is_opened(self):
+        # PR を出した時点で設計チケットが完了にされ、DD のレビュー前に閉じた。
+        # DD のレビュー結果は factory から見えないので、完了は設計セッションが確かめて進める
         self.write_design_records({"ticket": "TASK-9050", "at": "t"})
         self.to_human_review()
-        self.finish_steps()
-        self.job("ticket-status", JOB_ID, "--synced", "TASK-9001", "TASK-9002")
-        r = self.job("advance", JOB_ID, "done")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("TASK-9050 → 完了", r.stderr)
-        self.assertEqual(self.job("ticket-status", JOB_ID, "--synced", "TASK-9050").returncode, 0)
-        r = self.job("advance", JOB_ID, "done")
-        self.assertEqual(r.returncode, 0, r.stderr)
+        out = self.status()
+        self.assertIn("TASK-9050（設計。タスク calc）: Design Review まで（PR を出した（human-review））", out)
+        self.assertNotIn("TASK-9050（設計。タスク calc）: 完了", out)
 
 
 class TicketStatusPackTest(FactoryCase):
@@ -279,4 +292,6 @@ class TicketStatusPackTest(FactoryCase):
         # 案件は Waiting Review から先を人が動かす
         self.assertEqual(prod.ticket_target("案件", "merged"), "Waiting Review")
         self.assertEqual(prod.ticket_target("サブタスク", "merged"), "完了")
+        self.assertEqual(prod.ticket_target("設計", "pr-opened"), "Design Review")
+        self.assertEqual(prod.ticket_target("設計", "merged"), "Design Review")
         self.assertIsNone(P.by_name("sample-secondary").ticket_target("サブタスク", "created"))

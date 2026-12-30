@@ -72,7 +72,8 @@
       "Bash(scripts/harness/spec-sync.py:*)",
       "Bash(scripts/harness/premise-check.py:*)",
       "Bash(scripts/harness/taken-ids.sh:*)",
-      "Bash(scripts/dev/wt.sh status)"
+      "Bash(scripts/dev/wt.sh status)",
+      "Bash(scripts/harness/writing-lint.py:*)"
     ]
   },
   "hooks": {
@@ -83,6 +84,11 @@
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/learning-gate.py",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/watch-guard.py",
+            "timeout": 15
           }
         ]
       }
@@ -99,11 +105,51 @@
         ]
       },
       {
+        "matcher": "mcp__ccd_session__start_session",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/factory-model-gate.py",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/commit-guard.py",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/merge-guard.py",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/push-guard.py",
+            "timeout": 20
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/writing-lint.py --hook",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/app-commit-confirm.py",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*__(createJiraIssue|editJiraIssue|addOrEditJiraIssueComment|createConfluenceContent|updateConfluenceContent|slack_send_message|slack_schedule_message|slack_send_message_draft|slack_create_canvas|slack_update_canvas)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/writing-lint.py --hook",
             "timeout": 10
           }
         ]
@@ -129,6 +175,28 @@
             "type": "command",
             "command": "echo 'Resume by reading the project instructions and current job state. Use the user’s language.'",
             "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/writing-lint.py --hook",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/scripts/harness/app-commit-confirm.py",
+            "timeout": 15
           }
         ]
       }

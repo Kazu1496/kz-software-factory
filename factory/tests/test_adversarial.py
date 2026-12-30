@@ -4,10 +4,11 @@
 """
 
 import json
+import shutil
 import sys
 import unittest
 
-from factory.tests.test_factory import JOB, JOB_ID, FactoryCase
+from factory.tests.test_factory import JOB, JOB_ID, WORKSPACE, FactoryCase
 
 CONFIG = json.loads((JOB.parents[1] / "tests/fixtures/routing.json").read_text())
 ANGLES = CONFIG["adversarial"]["attackers"]
@@ -163,6 +164,77 @@ class AdversarialTest(FactoryCase):
         for a in ANGLES:
             self.assertIn(str(self.review_dir() / "adversarial" / f"{a}.md"), r.stdout)
         self.assertIn("security.md", r.stdout)
+
+    def add_decided_question(self):
+        """台帳に確定の行と答えのファイルがある体にする（#447: 書き込みの条件にしないと決めた確かめ）。"""
+        job = self.state()
+        job["answers"] = {"A-1": {"questions": ["Q-3"]}}
+        (self.work / "job" / "answers").mkdir(exist_ok=True)
+        (self.work / "job" / "answers" / "A-1.md").write_text("ANSWERED spec-v1\n\n## 答え\n所属の確かめは読んだ時点だけ\n")
+        (self.work / "job" / "job.json").write_text(json.dumps(job))
+        self.restamp()
+        (self.work / "open-questions.md").write_text(
+            "# 未確定事項\n\n| ID | 問い | 仮決定 | 根拠 | 状態 | 決定 |\n|---|---|---|---|---|---|\n"
+            "| Q-3 | 所属の確かめを書き込みの条件にするか | しない | x | 確定 | A-1: 読んだ時点だけ |\n"
+            "| Q-4 | 別の問い | y | x | 仮決定 | |\n")
+
+    def test_briefs_pass_decided_answers_to_attacker_and_verifier(self):
+        self.to_reviewing_with("money")
+        self.add_decided_question()
+        for args in (("attack", ANGLES[0]), ("review", "adversarial")):
+            out = self.job("brief", JOB_ID, *args).stdout
+            self.assertIn("answers/A-1.md", out)
+            self.assertIn("Decided: Q-3 所属の確かめを書き込みの条件にするか → A-1: 読んだ時点だけ", out)
+            self.assertNotIn("Q-4", out)  # 仮決定は決定ではない
+            self.assertIn("捨てたもの", out)
+
+    def test_briefs_without_answers_have_no_decided_lines(self):
+        self.to_reviewing_with("money")
+        out = self.job("brief", JOB_ID, "attack", ANGLES[0]).stdout
+        self.assertNotIn("Decided", out)
+        self.assertNotIn("Answers", out)
+
+    def fake_testdb(self):
+        """testdb アダプタを、引数を書き出すだけの偽物にする。呼ばれた引数の行を返す関数を返す。"""
+        products = self.root / "products"
+        shutil.copytree(WORKSPACE / "products" / "sample-product", products / "sample-product")
+        calls = self.root / "testdb-calls"
+        (products / "sample-product" / "adapters" / "testdb.sh").write_text(f'echo "$@" >> {calls}\n')
+        self.env["FACTORY_PRODUCTS"] = str(products)
+        self.env.pop("FACTORY_SKIP_TESTDB")
+        return lambda: calls.read_text().splitlines() if calls.exists() else []
+
+    def test_started_attack_prepares_angle_test_db_from_task_worktree(self):
+        self.to_reviewing_with("money")
+        calls = self.fake_testdb()
+        a = ANGLES[0]
+        before = len(calls())
+        r = self.job("started", JOB_ID, f"attack-{a}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        task = self.state()["tasks"]["calc"]
+        name = f"{task['test_db']}_atk_{a}"
+        self.assertEqual(calls()[before:], [f"--drop {name}", f"{name} {task['worktree']}"])  # 前の round の古い DB を残さない
+        brief = self.job("brief", JOB_ID, "attack", a).stdout
+        self.assertIn(f"Test DB: {name}（用意済み。--keepdb で使う）.", brief)
+
+    def test_started_attack_goes_on_when_test_db_fails(self):
+        self.to_reviewing_with("money")
+        self.fake_testdb()
+        adapter = self.root / "products" / "sample-product" / "adapters" / "testdb.sh"
+        adapter.write_text('[ "$1" = "--drop" ] && exit 0\necho "DB のコンテナが無い" >&2\nexit 1\n')
+        a = ANGLES[0]
+        r = self.job("started", JOB_ID, f"attack-{a}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("DB のコンテナが無い", r.stderr)
+        self.assertIn(f"attack-{a}@{self.state()['review_round']}", self.state()["agents_started"])
+        brief = self.job("brief", JOB_ID, "attack", a).stdout
+        self.assertIn("Test DB: なし（", brief)
+        self.assertIn("DB のコンテナが無い", brief)
+
+    def test_brief_attack_does_not_claim_prepared_without_adapter(self):
+        self.to_reviewing_with("money")  # テストは FACTORY_SKIP_TESTDB=1（factory は DB を用意しない）
+        brief = self.job("brief", JOB_ID, "attack", ANGLES[0]).stdout
+        self.assertNotIn("用意済み", brief)
 
     def test_started_refuses_unknown_attack_and_twice(self):
         self.to_reviewing_with("money")

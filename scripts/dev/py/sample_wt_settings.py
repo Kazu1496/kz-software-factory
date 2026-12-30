@@ -2,6 +2,7 @@
 
 `scripts/dev/wt.sh` が DJANGO_SETTINGS_MODULE=sample_wt_settings で runserver に渡す。
 リポの設定をそのまま読み、ローカルの CORS / CSRF の許可に worktree 用の FE ポート（14200〜 / 14400〜）を足すだけ。
+sample-secondary-backend も FACTORY_DJANGO_BASE_SETTINGS で設定する (sample-secondary の FE は 14300〜 / 14500〜)。
 DB・Redis の切り替えは環境変数（DB_NAME / REDIS_LOCATION / CELERY_BROKER_URL）で行う。DB は接続の使い回し（CONN_MAX_AGE）だけ 0 にする（末尾）。
 """
 import importlib as _importlib
@@ -11,7 +12,7 @@ globals().update({key: getattr(_base, key) for key in dir(_base) if key.isupper(
 
 _WT_ORIGINS = [
     f"http://localhost:{port}"
-    for base in (14200, 14400)
+    for base in (14200, 14300, 14400, 14500)
     for port in range(base + 1, base + 100)
 ]
 

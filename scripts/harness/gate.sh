@@ -34,6 +34,11 @@ run() {
 
 case "$repo" in
   backend|sample-secondary-backend)
+    if grep -q -E "^[[:space:]]*[\"']ruff[=<>~!\"']" "$worktree/pyproject.toml"; then
+      cd "$worktree" || exit 2
+      run uv run python -m lint.ty_diff "$(git merge-base "$base" HEAD)" || exit 1
+      exit 0
+    fi
     # basedpyright は tests / migrations を除外している（pyproject の設定）ので本番コードだけ渡す
     files=$(echo "$changed" | grep '\.py$' | grep -v -e '/tests/' -e '/migrations/' -e '/test_' || true)
     if [ -z "$files" ]; then

@@ -40,7 +40,7 @@ job の記録 ──► factory/bin/insights（介入の数・人待ち・改善
    - 失敗: `--kind incident --fp incident:<短い英語の slug>`（例 `incident:zsh-unquoted-var`）。**同じ種類の失敗には同じ slug を使う**（`scripts/harness/factory-issue.py list` で既存の fp を見てから決める）
    - `--fix sensor|guide`
 6. **auto-pr を付けるか決める**（`--auto-pr`）: 次をすべて満たすときだけ
-   - 直す場所がこのリポ（`factory/`・`.claude/`・`scripts/`・`rules/`・`products/`・`notes/harness/`）で済む。`repos/` の各プロダクトのリポ・Jira・Confluence・`.github/` の変更は要らない
+   - 直す場所がこのリポの `factory/`・`scripts/`・`rules/`・`products/`・`notes/harness/` で済む。`.claude/`（スキル・エージェント定義・hook の登録）・`.github/`・`repos/` の各プロダクトのリポ・Jira・Confluence の変更は要らない
    - 何をどう変えるかを本文に書き切れている（Actions は job の記録も会話も見られない）
    - センサーならテスト（`factory/tests/`）で確かめられる
    迷ったら付けない（人がラベルを付ければ同じ流れに乗る）
@@ -60,6 +60,7 @@ job の記録 ──► factory/bin/insights（介入の数・人待ち・改善
 
 ## 証拠
 - <job> <日時>: <feedback・問い・理由の 1 行>
+- 失敗までの操作の順（job の history から写す。Actions はこの順でテストを書く）: <例: 問い → レビュー全員 PASS → `job answer` → `task blocked` → `resolve` が拒否>
 ```
 
 - 認証情報・顧客の個人情報・`/Users/...` の個人パスは書かない（job の feedback を写すときも、値は伏せる）

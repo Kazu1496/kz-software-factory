@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""factory のダッシュボード。job の状態・タスク・判定・問い・コスト・履歴をブラウザで見て、builder の問いに答える。
+"""factory のダッシュボード。job の今の状態・工程の流れ・ログ・問い・履歴をブラウザで見て、builder の問いに答える。
 
 使い方:
   factory/bin/dashboard [<ポート>]            サーバを前で動かす（既定 18900）。http://localhost:<ポート>/ を開く
@@ -7,22 +7,25 @@
       動いていなければ裏で起動し（ログは .dev/factory-dashboard.log）、立ち上がるまで待って URL を出す。
       --open で既定のブラウザで開く（もう動いていて、見ているタブがあれば開かない）。/factory run の最初にオーケストレーターが流す
   /api/jobs                 全 job の状態（JSON）。job ごとの attention は、人が気づくべき出来事
-                            （needs-human・human-review・答えの無い問い。key は出来事ごとに一意）
+                            （needs-human・human-review・答えの無い問い・止まり。key は出来事ごとに一意）。
+                            stall は止まりの判定（factory/lib/stall.py。理由・次に動く人）。「不明」は出すだけで知らせない。
+                            now は動いている job の、実行中のもの・最後のコマンド・残りの見込み（カードに出す）
   /favicon.svg              favicon（人待ちのバッジは画面がこれに重ねて描く）
   /manifest.webmanifest     アプリとしてインストールするときの名前・色・アイコン（/icon-192.png・/icon-512.png）
   /api/file?job=&path=      job フォルダの中のファイル（テキスト）
   /api/review?job=&task=    タスクの PR のレビュー画面のデータ（review-page/<task>/ の data.json・state・投稿の記録）
   /dashboard-review.js      レビュー画面（#review/<job>/<task>）の UI
+  /dashboard-job.js         job の画面（#job/<job>）の UI
   /api/search?q=            job フォルダの中の .md・.json を、大文字小文字を区別せずに探す（job ごとに当たった行を数件）
-  /api/timeline?job=        job のステップ（工程 × round）ごとの成果物・判断・仮決定・コスト（factory/lib/timeline.py）
+  /api/flow?job=            job の画面の中身。工程の流れ・周回・進み具合・計画と実績・遅れの内訳（factory/lib/flow.py）
+  /api/flow-log?job=&item=&round=&key=
+                            流れの 1 つ（タスク・レビュアー・工程）の、ある周回のログ（コマンド・出力・発言）。動いている間は取り直す
   /api/graph                job の関係（factory/lib/work_graph.py）。エピック → 案件・バグ → サブタスク → work の木と、
                             タスクの依存・未マージの PR に積んだタスク。チケットの種類・件名・親は job ticket-tree の記録
   /api/sessions             このマシンで動いている Claude Code のセッション（factory/lib/sessions.py）。状態・最後のやりとり・job
   /api/session?id=          セッションの詳細。Desktop の要約（状態・人に求めること・まとめ）と、最近の会話（人と Claude の本文だけ）
   /api/usage                プランの使用量の上限（5 時間・週の %・リセット時刻。factory/lib/usage.py）。取りに来たときに
                             10 分過ぎていれば裏で claude を 1 回呼んで取り直す。FACTORY_NO_USAGE=1 で呼ばない
-  /api/costs                ステップ・エージェント・モデル・job ごとのトークンとコスト（factory/bin/insights costs --json と同じ形）
-  /api/interventions        人の介入の集計（factory/bin/insights --json と同じ形）
   POST /api/answer          問いに答える。{"job", "qid", "mode": "matches"} は仮決定どおり（job answer --matches）。
                             {"job", "qid", "mode": "reply", "text"} は仮決定と違う答えで、plan の直し待ちとして
                             設計セッションへ渡す（job reply。job watch が知らせる）。同じオリジンの JSON だけ受ける
@@ -53,7 +56,7 @@ review_page で返す（data.json の無い、移行中の job 用）。ペー�
 人の PR レビューが全 PR で OK になり（job take-review で記録済み）、before-done（SAMPLE はテストチケット）を待っている job は
 review_ok で返す（画面は「done 前の工程待ち」の列。before-done を done・skip にすると、advance done を待つ PR レビューの列に戻る）。
 書き込みは POST /api/answer だけで、factory/bin/job を別プロセスで呼んで任せる（job の load はロックを
-プロセスが終わるまで持つので、常駐するこのサーバの中では呼ばない）。コストはトランスクリプトを読むので 60 秒だけ使い回す。
+プロセスが終わるまで持つので、常駐するこのサーバの中では呼ばない）。
 """
 
 import importlib.machinery
@@ -77,6 +80,7 @@ from urllib.parse import parse_qs, urlparse
 FACTORY = Path(__file__).resolve().parents[1]
 HTML = FACTORY / "dashboard.html"
 REVIEW_JS = FACTORY / "dashboard-review.js"
+JOB_JS = FACTORY / "dashboard-job.js"
 
 # factory/bin/job を関数として読み込む（拡張子が無いので loader を明示する）
 _loader = importlib.machinery.SourceFileLoader("factory_job", str(FACTORY / "bin" / "job"))
@@ -84,13 +88,11 @@ _spec = importlib.util.spec_from_loader("factory_job", _loader)
 J = importlib.util.module_from_spec(_spec)
 _loader.exec_module(J)
 
-_ins_loader = importlib.machinery.SourceFileLoader("factory_insights", str(FACTORY / "bin" / "insights"))
-_ins_spec = importlib.util.spec_from_loader("factory_insights", _ins_loader)
-INS = importlib.util.module_from_spec(_ins_spec)
-_ins_loader.exec_module(INS)
-IV = INS.I  # factory/lib/interventions.py
-
+import agent_log as AL  # noqa: E402  サブエージェントの動きとログ（factory/lib）
+import flow as FL  # noqa: E402  job の画面の、工程の流れ・計画と実績（factory/lib）
+import interventions as IV  # noqa: E402
 import sessions as SS  # noqa: E402
+import stall as ST  # noqa: E402  job の止まりの判定（factory/lib/stall.py）
 import usage as US  # noqa: E402  プランの使用量の上限（factory/lib/usage.py）
 import work_graph as WG  # noqa: E402  ジョブの関係のグラフ（factory/lib）
 import app_icon  # noqa: E402  アプリとしてインストールするときのアイコン（factory/lib）  factory/lib（job を読み込んだときに sys.path に入っている）
@@ -102,11 +104,29 @@ try:
 except Exception:  # 計測が壊れていても投稿はできるようにする
     PR_METRICS = None
 
-_cost_cache = {}
-_timeline_cache = {}
-_costs_cache = {"at": 0.0, "data": None}
-TIMELINE_TTL_SEC = 20  # トランスクリプトを全部なめるので、ポーリングのたびには読まない
-COSTS_TTL_SEC = 60
+
+class Shared:
+    """make() の結果を使い回す。受け取るのは、取りに来た時刻の ttl 秒前よりあとに計算を始めた結果。
+
+    ttl が 0 なら、取りに来たあとに始めた計算だけを受け取る（書き込みの直後に取っても、書く前の結果は返らない）。
+    待っているあいだに始まった計算があればそれを分け合うので、同時に来ても同じ計算は並んで走らない。"""
+
+    def __init__(self, make, ttl):
+        self.make, self.ttl = make, ttl
+        self.lock = threading.Lock()
+        self.started = None
+        self.data = None
+
+    def get(self):
+        asked = time.monotonic()
+        with self.lock:
+            if self.started is None or self.started < asked - self.ttl:
+                started = time.monotonic()
+                self.data = self.make()
+                self.started = started
+            return self.data
+
+
 REVIEW_PAGES = Path.home() / ".claude" / "pr-review" / "pages"
 PR_URL = re.compile(r"github\.com/([^/]+/[^/]+)/pull/(\d+)")
 
@@ -137,15 +157,6 @@ def review_page_of(pr_url, pages):
     return pages.get((m.group(1), int(m.group(2)))) if m else None
 
 
-def cost(job):
-    hit = _cost_cache.get(job["id"])
-    if hit and time.time() - hit[0] < 60:
-        return hit[1]
-    total = J.cost_of(job)[0]
-    _cost_cache[job["id"]] = (time.time(), total)
-    return total
-
-
 def verdict(path):
     line = J.first_line(path)
     return line
@@ -171,8 +182,79 @@ def ticket_links(job):
 FINISHED = ("done", "abandoned")
 
 
-def attention(jid, job):
-    """人が気づくべき出来事。[{key, kind, job, title, body, urgent}]。key は同じ出来事なら変わらない。"""
+SESSIONS_TTL_SEC = 15
+
+
+def _read_job_sessions():
+    """終わっていない job を動かしているセッション（閉じたものも含む）。"""
+    dirs = {}
+    for jid in J.all_job_ids():
+        try:
+            if json.loads((J.job_dir(jid) / "job.json").read_text()).get("stage") not in FINISHED:
+                dirs[jid] = J.job_dir(jid)
+        except (OSError, ValueError):
+            continue
+    return SS.job_sessions(dirs)
+
+
+JOB_SESSIONS = Shared(_read_job_sessions, SESSIONS_TTL_SEC)
+
+
+def stall_owner(job):
+    """履歴に出ないものを待っているときの、次に動く人（ST.judge の owner）。無ければ None。"""
+    stage = job.get("stage")
+    if stage == "reviewing" and J.open_questions(job) and all(v == "VERDICT: PASS" for v in J.review_verdicts(job).values()):
+        waiting = [q for q in J.open_questions(job) if not job["questions"][q].get("reply")]
+        return {"role": "human", "what": "問いの答え", "next": f"人: {'・'.join(waiting)} に答える"} if waiting else \
+               {"role": "wrap", "what": "答えの plan への反映", "next": "設計セッション"}
+    if stage != "human-review":
+        return None
+    if not J.page_tasks(job):  # 練習の job。PR もレビュー画面も無い
+        return {"role": "human", "what": "レビュー", "next": "人: 成果物を見る"}
+    posts = J.untaken_posts(job)
+    if posts:
+        return {"role": "wrap", "what": "レビューの投稿の反映", "next": "設計セッション（job take-review）",
+                "since": max((p.get("at") or "" for _tid, p in posts), key=lambda at: IV.utc(at) or "")}
+    step = review_ok(job)
+    if step:
+        return {"role": "wrap", "what": step["label"], "next": f"設計セッション（{step['command']}）"}
+    oks, tasks = J.ok_tasks(job), set(J.page_tasks(job))
+    if oks == tasks:
+        return {"role": "human", "what": "done にする判断", "next": "人: job advance … done"}
+    if oks:
+        return {"role": "human", "what": "残りの PR のレビュー", "next": f"人: {'・'.join(sorted(tasks - oks))} の PR をレビューする"}
+    return None
+
+
+def stall_of(jid, job, now=None):
+    """job の止まり（ST.judge）。判定に失敗しても、ほかの表示は出す。"""
+    if job.get("stage") in FINISHED:
+        return None
+    try:
+        jd = J.job_dir(jid)
+        alive = J.ci_running(job) or any(g["state"] == "running" for g in gate_runs(job, jd))
+        return ST.judge(job, now or time.time(), JOB_SESSIONS.get().get(jid), alive, stall_owner(job))
+    except Exception as e:
+        print(f"stall: {jid}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return None
+
+
+def attention(jid, job, stall=None):
+    """人が気づくべき出来事。[{key, kind, job, title, body, urgent}]。key は同じ出来事なら変わらない。
+
+    stall は stall_of() の値。人の番が長い止まりは、もとの出来事（判断待ち・PR を見る）と置き換える（二重に数えない）。"""
+    events = _attention(jid, job)
+    if stall and stall["state"] == "stalled":
+        if stall["role"] == "human":
+            events = [e for e in events if e["kind"] not in ("needs-human", "human-review")]
+        # PR レビューの待ちは、長くても急ぎにしない（もとの出来事と同じ）
+        urgent = not (stall["role"] == "human" and job.get("stage") == "human-review")
+        events.append({"key": f"{jid}|stalled@{stall['key']}", "kind": "stalled", "job": jid, "urgent": urgent,
+                       "title": f"止まっている: {jid}", "body": f"{stall['reason']} → {stall['next']}"})
+    return events
+
+
+def _attention(jid, job):
     events = []
     stage = job.get("stage")
     nh = job.get("needs_human") or {}
@@ -281,6 +363,108 @@ def review_title(path):
     return title
 
 
+def gate_runs(job, jd, now=None):
+    """gate が流れている（running.json がある）round。factory/bin/gate が流す間だけ置く（#383）。
+    state: running（pid が生きている。minutes は経過）/ stalled（pid が死んでいて残っている＝途中で止まった）。
+    見るのは今の round だけ（タスクは tasks[tid].round、統合は integration_round、回帰は accept_round）。
+    SIGKILL 等で残った印を、round が進んだあとや結果（checks.md・regression.md）が出たあと、job が終わったあとに出さない。"""
+    if job.get("stage") in ("done", "abandoned"):
+        return []
+    now = now or datetime.now().astimezone()
+    rounds = [(jd / "tasks" / tid / f"round-{t.get('round', 0)}", "checks.md") for tid, t in sorted(job.get("tasks", {}).items())]
+    if job.get("integration_round"):
+        rounds.append((jd / "integration" / f"round-{job['integration_round']}", "checks.md"))
+    if job.get("accept_round"):
+        rounds.append((jd / "acceptance" / f"round-{job['accept_round']}", "regression.md"))
+    out = []
+    for rd, result in rounds:
+        p = rd / "running.json"
+        if not p.is_file() or (rd / result).exists():
+            continue
+        try:
+            d = json.loads(p.read_text())
+            started = datetime.fromisoformat(d["started_at"])
+        except (OSError, ValueError, KeyError):
+            continue
+        out.append({"kind": d.get("kind"), "task": d.get("task"), "path": str(p.relative_to(jd)),
+                    "state": "running" if SS.alive(d.get("pid")) else "stalled",
+                    "minutes": max(0, int((now - started).total_seconds() // 60))})
+    return out
+
+
+def job_dirs():
+    return sorted({str(J.job_dir(jid).resolve()) for jid in J.all_job_ids()})
+
+
+def job_flow(jid, job=None):
+    """job の画面の中身（FL.build）。`_` で始まる項目（ログの場所）は画面に返さない。"""
+    jd = J.job_dir(jid).resolve()
+    job = job or json.loads((jd / "job.json").read_text())
+    return FL.build(job, jd, job_dirs(), round(time.time()), J.uses_screen(job), J.is_light(job))
+
+
+def job_now(jid, job):
+    """動いている job のカードに出すこと {running, command, forecast}。終わった job は None。組み立てに失敗しても、ほかの表示は出す。"""
+    if job.get("stage") in FINISHED:
+        return None
+    try:
+        flow = job_flow(jid, job)
+    except Exception as e:
+        print(f"flow: {jid}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        return None
+    return {"running": [flow["items"][i]["label"] for i in flow["running"]], "command": FL.latest_command(flow), "forecast": flow["forecast"]}
+
+
+def flow_log(q):
+    """/api/flow-log。知らない job・項目・周回・ログは None。"""
+    jid, item, key, n = (q.get(k, [""])[0] for k in ("job", "item", "key", "round"))
+    if jid not in J.all_job_ids() or not n.isdigit():
+        return None
+    return FL.log_lines(job_flow(jid), J.job_dir(jid).resolve(), item, int(n), key)
+
+
+def save_plans():
+    """始まったばかりの job の計画値を、画面を開かなくても残す（あとから計算したものは「推定」と出るため）。"""
+    for jid in J.all_job_ids():
+        jd = J.job_dir(jid).resolve()
+        if (jd / FL.PLAN_FILE).exists():
+            continue
+        try:
+            job = json.loads((jd / "job.json").read_text())
+            if job.get("stage") not in FINISHED:
+                FL.plan_of(job, jd, job_dirs(), round(time.time()))
+        except Exception as e:
+            print(f"flow plan: {jid}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
+def plan_title(jd):
+    """最初の plan の見出し（「# plan-be: 区画の点検記録 API（補足）」→「区画の点検記録 API」）。"""
+    for path in sorted(jd.glob("spec-v*/plan-*.md")):
+        head = path.read_text(errors="replace").split("\n", 1)[0]
+        text = re.sub(r"（.*$", "", re.sub(r"^#\s*(plan-[\w-]+\s*[:：]\s*)?", "", head)).strip()
+        if head.startswith("#") and text:
+            return text
+    return None
+
+
+def job_label(jd):
+    """work に付けた短いラベル（S1・A2 など）。最新の plan の見出しの、括弧の先頭に書いたもの（「# plan-be: 送信（S1・TASK-1）」→「S1」）。"""
+    specs = sorted(jd.glob("spec-v*"), key=lambda p: int(p.name[6:]) if p.name[6:].isdigit() else 0)
+    labels = []
+    for path in sorted(specs[-1].glob("plan*.md")) if specs else []:
+        with path.open(errors="replace") as f:
+            m = re.search(r"（([A-Z]{1,2}\d{1,3})(?=[・）])", f.readline())
+        if m and m.group(1) not in labels:
+            labels.append(m.group(1))
+    return "・".join(labels)
+
+
+def job_title(job, jd, tasks):
+    """job を人の言葉で表す 1 行。PR のタイトル（レビュー画面のデータ）→ チケットの件名 → plan の見出し → slug。"""
+    summary = ((job.get("jira") or {}).get(J.ticket_of(job)) or {}).get("summary")
+    return next((t["review_title"] for t in tasks if t["review_title"]), None) or summary or plan_title(jd) or job["id"].split("/", 1)[-1]
+
+
 def job_summary(jid, pages=None):
     pages = review_pages() if pages is None else pages
     jd = J.job_dir(jid)
@@ -304,15 +488,13 @@ def job_summary(jid, pages=None):
             "build": verdict(jd / "tasks" / tid / "build.md"),
             "gate": verdict(rd / "checks.md") if t["round"] else None,
         })
+    stall = stall_of(jid, job)
     rr = job["review_round"]
     reviews = {r: verdict(J.review_file(job, r)) for r in job["reviewers"]}  # 引き継いだレビュアーは PASS した round のもの
-    files = [{"path": str(p.relative_to(jd)), "first": J.first_line(p) if p.suffix == ".md" else None}
-             for p in sorted(jd.rglob("*"))
-             if p.is_file() and not p.name.startswith(".") and p.name != "login-url.txt" and "shots" not in p.parts]
     return {
-        "id": jid, "product": job.get("product") or product_name(job), "stage": job["stage"],
+        "id": jid, "label": job_label(jd), "title": job_title(job, jd, tasks), "product": job.get("product") or product_name(job), "stage": job["stage"],
         "ticket": J.ticket_of(job), "tickets": ticket_links(job),
-        "practice": job.get("practice", False), "risk": job["risk"], "kind": J.kind_of(job),
+        "practice": job.get("practice", False), "risk": job["risk"], "kind": J.kind_of(job), "light": J.is_light(job),
         "has_fe": J.uses_screen(job),
         "surfaces": job.get("surfaces", []), "spec_version": job["spec_version"], "review_round": rr,
         "reviewers": job["reviewers"], "reviews": reviews,
@@ -322,15 +504,25 @@ def job_summary(jid, pages=None):
         if job.get("accept_round") else None,
         "approve": verdict(J.approve_file(job)),  # 引き継いだなら APPROVE した round のもの
         "needs_human": job.get("needs_human") if job["stage"] == "needs-human" else None,
+        "gate_runs": gate_runs(job, jd),
         "review_fix": review_fix(job),
         "review_ok": review_ok(job),
         "steps": [{**st, "state_label": J.STEP_STATE_LABELS[st["state"]]} for st in J.steps_status(job)],
         "questions": [{"id": qid, **q} for qid, q in sorted(job.get("questions", {}).items(), key=lambda x: J.id_num(x[0]))],
-        "tasks": tasks, "history": job.get("history", [])[-30:], "files": files,
-        "created": job.get("created"), "ended": job.get("ended"), "cost_usd": round(cost(job), 2),
-        "attention": attention(jid, job),
-        "interventions": IV.summarize(job, jd)["totals"],
+        "tasks": tasks, "history": job.get("history", [])[-30:],
+        "created": job.get("created"), "ended": job.get("ended"),
+        "stall": stall,
+        "attention": attention(jid, job, stall),
+        "now": job_now(jid, job),
     }
+
+
+def _read_jobs():
+    pages = review_pages()
+    return json.dumps([job_summary(j, pages) for j in J.all_job_ids()], ensure_ascii=False)
+
+
+JOBS = Shared(_read_jobs, 0)
 
 
 def graph_input(jid):
@@ -364,27 +556,6 @@ def work_graph():
         prod = prods[n["product"]]
         n["url"] = prod.url_for(n["key"]) if prod else None
     return data
-
-
-def job_timeline(jid):
-    hit = _timeline_cache.get(jid)
-    if hit and time.time() - hit[0] < TIMELINE_TTL_SEC:
-        return hit[1]
-    jd = J.job_dir(jid)
-    data = INS.T.timeline(json.loads((jd / "job.json").read_text()), jd, INS.PRICES)
-    _timeline_cache[jid] = (time.time(), data)
-    return data
-
-
-def costs_report():
-    if _costs_cache["data"] is None or time.time() - _costs_cache["at"] >= COSTS_TTL_SEC:
-        _costs_cache["data"] = INS.cost_report()
-        _costs_cache["at"] = time.time()
-    return _costs_cache["data"]
-
-
-def interventions_report():
-    return INS.report(INS.load_all())
 
 
 def issues_url():
@@ -495,6 +666,9 @@ def review_get(jid, tid):
         data = json.loads((d / "review.data.json").read_text())
     except (OSError, ValueError):
         raise ReviewError(404, "レビュー画面のデータ（review.data.json）がまだ無い。factory がページを組み立て中か、組み立てに失敗した")
+    job = json.loads((J.job_dir(jid) / "job.json").read_text())
+    if job["stage"] == "human-review" and J.review_page_state(job, tid) != "ready":  # 作り直したあと、組み直す前の画面は出さない（#455）
+        raise ReviewError(404, "古いデータ（組み直し待ち）。今の round のレビュー画面を factory がまだ組み立てていない")
     return {"job": jid, "task": tid, "data": data, "state": review_state(d).snapshot(),
             "posts": RS.read_posts(d / "review.posted.json")}
 
@@ -546,6 +720,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, HTML.read_text().replace("{{ISSUES_URL}}", ISSUES_URL or "#"), "text/html; charset=utf-8")
             elif url.path == "/dashboard-review.js":
                 self.send(200, REVIEW_JS.read_text(), "text/javascript; charset=utf-8")
+            elif url.path == "/dashboard-job.js":
+                self.send(200, JOB_JS.read_text(), "text/javascript; charset=utf-8")
             elif url.path == "/api/review":
                 q = parse_qs(url.query)
                 try:
@@ -565,9 +741,7 @@ class Handler(BaseHTTPRequestHandler):
                           "application/json; charset=utf-8")
             elif url.path == "/api/jobs":
                 NOTIFIER.browser_seen()
-                pages = review_pages()
-                self.send(200, json.dumps([job_summary(j, pages) for j in J.all_job_ids()], ensure_ascii=False),
-                          "application/json; charset=utf-8")
+                self.send(200, JOBS.get(), "application/json; charset=utf-8")
             elif url.path == "/api/graph":
                 self.send(200, json.dumps(work_graph(), ensure_ascii=False), "application/json; charset=utf-8")
             elif url.path == "/api/usage":
@@ -582,16 +756,18 @@ class Handler(BaseHTTPRequestHandler):
                     self.send(404, "動いているセッションに無い", "text/plain; charset=utf-8")
                 else:
                     self.send(200, json.dumps(items, ensure_ascii=False), "application/json; charset=utf-8")
-            elif url.path == "/api/timeline":
+            elif url.path == "/api/flow":
                 jid = parse_qs(url.query).get("job", [""])[0]
                 if jid not in J.all_job_ids():
                     self.send(404, "job が無い", "text/plain; charset=utf-8")
                 else:
-                    self.send(200, json.dumps(job_timeline(jid), ensure_ascii=False), "application/json; charset=utf-8")
-            elif url.path == "/api/costs":
-                self.send(200, json.dumps(costs_report(), ensure_ascii=False), "application/json; charset=utf-8")
-            elif url.path == "/api/interventions":
-                self.send(200, json.dumps(interventions_report(), ensure_ascii=False), "application/json; charset=utf-8")
+                    self.send(200, json.dumps(FL.public(job_flow(jid)), ensure_ascii=False), "application/json; charset=utf-8")
+            elif url.path == "/api/flow-log":
+                out = flow_log(parse_qs(url.query))
+                if out is None:
+                    self.send(404, "ログが無い", "text/plain; charset=utf-8")
+                else:
+                    self.send(200, json.dumps(out, ensure_ascii=False), "application/json; charset=utf-8")
             elif url.path == "/api/search":
                 q = parse_qs(url.query).get("q", [""])[0]
                 self.send(200, json.dumps(search(q), ensure_ascii=False), "application/json; charset=utf-8")
@@ -600,7 +776,9 @@ class Handler(BaseHTTPRequestHandler):
                 jid, rel = q.get("job", [""])[0], q.get("path", [""])[0]
                 jd = J.job_dir(jid).resolve()
                 target = (jd / rel).resolve()
-                if jd not in target.parents or not target.is_file() or target.name == "login-url.txt":
+                # ログイン URL と、ログインした状態（.login-url.txt.state.json）は秘密情報なので返さない
+                hidden = target.name.startswith(".") or target.name == "login-url.txt"
+                if jd not in target.parents or not target.is_file() or hidden:
                     self.send(404, "not found", "text/plain; charset=utf-8")
                 else:
                     self.send(200, target.read_text(errors="replace"), "text/plain; charset=utf-8")
@@ -722,7 +900,8 @@ class Notifier:
         events = []
         for jid in J.all_job_ids():
             try:
-                events += attention(jid, json.loads((J.job_dir(jid) / "job.json").read_text()))
+                job = json.loads((J.job_dir(jid) / "job.json").read_text())
+                events += attention(jid, job, stall_of(jid, job))
             except Exception:
                 continue  # 書きかけ・壊れた job は次の巡回で
         return events
@@ -733,6 +912,10 @@ class Notifier:
                 self.tick(self.current_events())
             except Exception as e:
                 print(f"notifier: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            try:
+                save_plans()
+            except Exception as e:  # 計画値を残せなくても、知らせは続ける
+                print(f"flow plan: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             time.sleep(NOTIFY_EVERY_SEC)
 
 
@@ -848,6 +1031,7 @@ def main(argv):
     port = int(argv[0]) if argv else 18900
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     threading.Thread(target=NOTIFIER.run, daemon=True).start()
+    threading.Thread(target=AL.digests, daemon=True).start()  # 初回はトランスクリプトを全部読むので、先に始めておく
     print(f"factory dashboard: http://localhost:{port}/", flush=True)
     server.serve_forever()
 

@@ -10,12 +10,12 @@ factory の job 1 つの、敵役のレビュー。読んで「危なそう」�
 - **敵役**（プロンプトが `factory/bin/job brief <job> attack <切り口>` の出力。`Angle:` と `Output:` がある）: 変更を壊しにかかり、`Output:` のファイル 1 つに書く
 - **検証役**（プロンプトが `factory/bin/job brief <job> review adversarial` の出力。`Attacks:` がある）: 敵役の指摘を流し直して確かめ、`<job フォルダ>/review/round-<N>/review-adversarial.md` の 1 つに書く
 
-どちらの役も**コードを直さない**。worktree の中にファイルを作らない・変えない（コミット・`git stash`・`git checkout` もしない）。再現のスクリプトやテストは、敵役はヘッダーの `Repro dir:`、検証役は `<job フォルダ>/review/round-<N>/adversarial/verify/` だけに置き、worktree をカレントにして流す（例: `cd <worktree> && python <Repro dir>/repro_xxx.py`）。テスト DB を使うなら、敵役はヘッダーの `Test DB:`（切り口ごとに分けてある。並列のほかの敵役とぶつからない）を使う。
+どちらの役も**コードを直さない**。worktree の中にファイルを作らない・変えない（コミット・`git stash`・`git checkout` もしない）。再現のスクリプトやテストは、敵役はヘッダーの `Repro dir:`、検証役は `<job フォルダ>/review/round-<N>/adversarial/verify/` だけに置き、worktree をカレントにして流す（例: `cd <worktree> && python <Repro dir>/repro_xxx.py`）。テスト DB を使うなら、敵役はヘッダーの `Test DB:`（切り口ごとに分けてある。並列のほかの敵役とぶつからない）を使う。DB は factory がタスクのスキーマで用意してあるので、`DB_NAME=<Test DB> ... manage.py test --keepdb` で流す（`--keepdb` を外すとマイグレーションを最初から流し直して 10 分かかる）。
 
 ## 共通: 読む
 
 1. `<job フォルダ>/spec-v<N>/` の plan（固定された版）と、各タスクの `tasks/<タスク>/build.md`。**変更の意図はここで決まる**。指摘は「意図どおりに動かない」ことを示すもので、意図そのものへの異論ではない
-2. 差分: タスクごとに `cd <worktree> && git log --oneline <起点>..HEAD` と `git diff <起点>...HEAD`。差分だけで済ませず、呼び出し元・同種の既存実装も読む
+2. 差分: タスクごとに `cd <worktree> && git log --oneline <起点>..HEAD` と `git diff <起点>...HEAD`。起点はプロンプトの `Task:` の行の `Base:`（使い回したブランチは job を始めたときの HEAD。それより前のコミットは前の work なので見ない）。差分だけで済ませず、呼び出し元・同種の既存実装も読む
 3. `Viewpoints:`（パックのお金・権限の勘所）と `Rules:`。どこを壊しにいくかの手がかりにする
 
 読んだら、変更の意図を自分の言葉で 2〜3 行にまとめる（何を、どの条件で、どう振る舞わせたいか）。まとめられないほど曖昧なら、それを Notes に書き、確かめられる範囲だけを攻める。
@@ -101,6 +101,7 @@ VERDICT: CHANGES
 
 - 1 行目は `VERDICT: PASS` か `VERDICT: CHANGES` のどちらか。確かめられた指摘が 1 つでもあれば CHANGES、無ければ PASS（Findings は「なし」）
 - Findings のパスは**リポのルートからのパス**で書く（factory がパスから担当タスクを割り出して差し戻す）
+- 担当パス（プロンプトの `Owned:`）の外のファイルへの指摘は、どの分類でも CHANGES にせず Notes に書く（この job では直せず、直すと gate が FAIL する）
 - 敵役のファイルが無い・書式が崩れている切り口は、`捨てたもの` に「読めなかった」と書いて先に進む（それだけを理由に CHANGES にしない）
 - round 2 以降は、前の round の `review-adversarial.md` の指摘ごとに、同じコマンドを流して直ったかも確かめる（直っていなければ Findings に残す）
 - 終わる前に、各 worktree で `git status --porcelain` が空であることを確かめる。空でなければ消さずに Notes に書く（誰のものか分からない変更を消さない）

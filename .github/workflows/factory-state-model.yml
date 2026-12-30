@@ -1,0 +1,88 @@
+# factory の job の状態遷移を、実際のコードで全部たどる検査（factory/tests/state_model.py）。
+# - light: 遷移に関わる変更のある PR と、毎日の main で流す
+# - heavy: 1 本に 6 分以上かかるので、毎日の main だけで流す。PR で流すときは、ブランチを選んで手動で起動する
+# 合格の記録（.state-model/）を cache に残し、検査が通るコードが前の合格から変わっていないシナリオは飛ばす。
+# main で残した記録は、どの PR からも読める。
+# 小さいシナリオと、検査器が違反を見つけられることの確認は factory-tests（必須チェック）が流す。
+name: factory-state-model
+
+on:
+  pull_request:
+    paths:
+      - factory/bin/job
+      - factory/config.json
+      - factory/lib/**
+      - factory/tests/state_model.py
+      - .github/workflows/factory-state-model.yml
+  schedule:
+    - cron: "17 18 * * *"  # 日本時間 3:17
+  workflow_dispatch:
+
+concurrency:
+  group: factory-state-model-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  light:
+    if: github.event_name != 'schedule' || vars.FACTORY_AUTOMATION_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LIGHT: light-posts standard refactor standard-high standard-posts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .state-model
+          key: state-model-light-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: state-model-light-
+
+      - name: 状態遷移をたどる
+        run: printf '%s\n' $LIGHT | xargs -P "$(nproc)" -n 1 python3 factory/tests/state_model.py --record .state-model
+
+  heavy:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.FACTORY_AUTOMATION_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [bugfix, stacked, light, screen, screen-answers]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .state-model
+          key: state-model-${{ matrix.scenario }}-heavy-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: state-model-${{ matrix.scenario }}-heavy-
+
+      - name: 状態遷移をたどる
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: python3 factory/tests/state_model.py --record .state-model "$SCENARIO"
+
+  # 毎日の実行は誰も画面を見ていないので、落ちたら Issue に書く（同じ Issue にまとまる）
+  report:
+    needs: [light, heavy]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Issue に書く
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          printf '%s\n' "毎日の状態遷移の検査が落ちた。違反と、最初の状態からの手順はログに出ている。" "" "$RUN_URL" > body.md
+          python3 scripts/harness/factory-issue.py upsert --fp state-model:daily \
+            --title "factory: 毎日の状態遷移の検査（state_model）が落ちた" --body-file body.md --fix sensor

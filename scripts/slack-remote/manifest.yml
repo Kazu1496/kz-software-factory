@@ -1,0 +1,27 @@
+# Slack アプリの manifest。api.slack.com/apps →「Create New App」→「From a manifest」に貼る
+display_information:
+  name: Claude Remote
+  description: DM で、自分の Mac の Claude Code を動かす
+features:
+  app_home:
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: claude-remote
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - im:history
+      - im:read
+      - reactions:write
+settings:
+  event_subscriptions:
+    bot_events:
+      - message.im
+  interactivity:
+    is_enabled: true
+  socket_mode_enabled: true
+  org_deploy_enabled: false
+  token_rotation_enabled: false

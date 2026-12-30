@@ -5,6 +5,7 @@
 
 import json
 import re
+import shutil
 import textwrap
 import unittest
 
@@ -66,6 +67,15 @@ class ApproveTest(FactoryCase):
         self.assertEqual(job["surfaces"], ["money", "ui"])
         self.assertEqual(job["reviewers"], {"code": "opus", "security": "opus", "adversarial": "opus", "ux": "sonnet", "comments": "sonnet"})
 
+    def test_code_reviewer_is_opus_only_for_money(self):
+        for risk in ("low", "medium", "high"):
+            for surfaces, model in (("none", "sonnet"), ("auth, pii, ui", "sonnet"), ("money", "opus"), ("money, ui", "opus")):
+                with self.subTest(risk=risk, surfaces=surfaces):
+                    self.plan_with(surfaces, risk=risk)
+                    self.assertEqual(self.job("create", JOB_ID).returncode, 0)
+                    self.assertEqual(self.state()["reviewers"]["code"], model)
+                    shutil.rmtree(self.work / "job")
+
     def test_builder_model_follows_risk(self):
         self.plan_with(risk="low")
         self.assertEqual(self.job("create", JOB_ID).returncode, 0)
@@ -84,7 +94,7 @@ class ApproveTest(FactoryCase):
 
     # ---- approver ----
 
-    def test_approve_opens_prs_with_factory_record(self):
+    def test_approve_opens_prs_with_the_pr_md_body(self):
         self.to_approving()
         self.decision("APPROVE\n\n## Summary\n- よい\n")
         self.assertIn("advance human-review", self.job("next", JOB_ID).stdout)
@@ -93,11 +103,6 @@ class ApproveTest(FactoryCase):
         body = (self.work / "job" / "tasks" / "calc" / "pr-body.md").read_text()
         self.assertTrue(body.startswith("## チケット"), body[:40])  # タイトルは --title で渡し、本文には入れない
         self.assertNotIn("# TASK-9002 計算>足し算>足し算を足す", body)
-        self.assertIn("## factory の記録", body)
-        self.assertIn("task gate: GATE: PASS", body)
-        self.assertIn("レビュー（code）: VERDICT: PASS", body)
-        self.assertIn("approver: APPROVE", body)
-        self.assertNotIn(str(self.root), body)  # ローカルのパスを書かない
 
     def test_escalate_goes_to_human_with_question_and_is_watched(self):
         self.to_approving()
@@ -125,6 +130,35 @@ class ApproveTest(FactoryCase):
         changes.write_text(changes.read_text().replace("| 未 | 済 |", "| 済 v3 | 済 |"))
         self.assertEqual(self.job("advance", JOB_ID, "done").returncode, 0)
 
+    def test_done_ignores_other_works_pending_rows(self):
+        """#326: 別の work の行の「未」で done が止まらない。自分の行の「未」では止まる。"""
+        self.to_approving()
+        self.decision("APPROVE\n")
+        self.job("advance", JOB_ID, "human-review")
+        self.finish_steps()
+        changes = self.root / "notes" / "sample-product" / "design-docs" / "TASK-9001" / "spec-changes.md"
+        head = "# 仕様の変更\n\n## 変更ログ\n\n| 日付 | 変更 | 根拠 | work | SRS | plan |\n|---|---|---|---|---|---|\n"
+        changes.write_text(head + "| 2026-12-06 | 別の画面 | Q-2 | redesign | 未 | 済 |\n"
+                           "| 2026-12-06 | 丸める | Q-1 | sample-work | 済 | 済 |\n")
+        r = self.job("advance", JOB_ID, "done")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_done_refuses_own_work_pending_row(self):
+        self.to_approving()
+        self.decision("APPROVE\n")
+        self.job("advance", JOB_ID, "human-review")
+        self.finish_steps()
+        changes = self.root / "notes" / "sample-product" / "design-docs" / "TASK-9001" / "spec-changes.md"
+        head = "# 仕様の変更\n\n## 変更ログ\n\n| 日付 | 変更 | 根拠 | work | SRS | plan |\n|---|---|---|---|---|---|\n"
+        changes.write_text(head + "| 2026-12-06 | 別の画面 | Q-2 | redesign | 済 | 済 |\n"
+                           "| 2026-12-06 | 丸める | Q-1 | sample-work | 未 | 済 |\n"
+                           "| 2026-12-06 | DD 全体 | Q-3 |  | 未 | 済 |\n")
+        r = self.job("advance", JOB_ID, "done")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("丸める", r.stderr)
+        self.assertIn("DD 全体", r.stderr)
+        self.assertNotIn("別の画面", r.stderr)
+
     def test_surfaces_are_case_insensitive_and_required(self):
         self.plan_with("UI, Money")
         self.assertEqual(self.job("create", JOB_ID).returncode, 0)
@@ -145,6 +179,38 @@ class ApproveTest(FactoryCase):
         job = self.state()
         self.assertEqual((job["stage"], job["tasks"]["calc"]["stage"]), ("human-review", "done"))
         self.assertTrue(job["tasks"]["calc"]["pr"])
+
+    def test_resolve_waives_review_changes_and_goes_to_approver(self):
+        # TASK-6674 の形: 担当パスの外を指摘する CHANGES が続き、人が見送ると決めた
+        self.to_reviewing()
+        self.write_review("VERDICT: CHANGES", "- apps/foo/tests/test_prev.py:1 消す — 前の PR のコメント")
+        r = self.job("resolve", JOB_ID, input="前の PR の範囲なので見送る")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        job = self.state()
+        self.assertEqual(job["stage"], "approving")
+        self.assertEqual(job["review_waived"]["reviewers"], ["code"])
+        human = self.work / "job" / "review" / f"round-{job['review_round']}" / "human.md"
+        self.assertTrue(human.read_text().startswith("WAIVED: code"))
+        self.assertIn("Waived:", self.job("brief", JOB_ID, "review", "approve").stdout)
+        self.decision("APPROVE\n\n## Summary\n- よい\n")
+        r = self.job("advance", JOB_ID, "human-review")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.state()["tasks"]["calc"]["pr"])
+
+    def test_resolve_waives_review_changes_from_needs_human(self):
+        self.to_reviewing()
+        self.write_review("VERDICT: CHANGES", "- apps/foo/calc.py:1 バグ — 直す")
+        self.assertEqual(self.job("advance", JOB_ID, "needs-human", input="周回の上限").returncode, 0)
+        r = self.job("resolve", JOB_ID, input="見送る")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state()["stage"], "approving")
+
+    def test_resolve_refuses_when_reviews_all_pass(self):
+        self.to_reviewing()
+        self.write_review("VERDICT: PASS")
+        r = self.job("resolve", JOB_ID, input="見送る")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("全員 PASS", r.stderr)
 
     def test_resolve_only_after_escalation(self):
         self.start()

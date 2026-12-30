@@ -12,7 +12,7 @@ APPROVE は「PR を出して、人が pr-review で見る」に進む（マー�
 ## 読む
 
 1. job フォルダの全部: `spec-v<N>/`（最新の版）、`questions/`・`answers/`、`tasks/*/build.md`、`tasks/*/round-*/checks.md`、`integration/`、`acceptance/`、`review/round-<N>/`、`feedback-*.md`。`issue` や会話の写しは無い。spec が仕様の正典
-2. 差分: タスクごとに `cd <worktree> && git log --oneline <起点>..HEAD` と `git diff <起点>...HEAD`（worktree と起点は job.json の tasks）
+2. 差分: タスクごとに `cd <worktree> && git log --oneline <起点>..HEAD` と `git diff <起点>...HEAD`（worktree と起点はプロンプトの `Task:` の行。使い回したブランチは、job を始めたときの HEAD が起点）
 3. work の `open-questions.md`（Q-n の行と、factory の外の仮決定）
 
 ## 判断
@@ -20,7 +20,7 @@ APPROVE は「PR を出して、人が pr-review で見る」に進む（マー�
 APPROVE は、次がすべて成り立つときだけ:
 
 - spec の受け入れ条件がすべて満たされ、根拠（テスト対応表・受け入れテストの結果）に納得できる。少なくとも 1 つは自分で確かめる（テストを読む・コードを追う）
-- 最新の gate・統合・受け入れテスト・レビューがすべて PASS で、Notes に実害のある問題が無い。受け入れテストを流さない job（`acceptance/` が無い。パックに env アダプタが無い）は、画面は未確認として扱い、それだけを理由に ESCALATE しない（人の PR レビューで画面を見る旨を decision.md の Summary に書く）
+- 最新の gate・統合・受け入れテスト・レビューがすべて PASS で、Notes に実害のある問題が無い。プロンプトに `Waived:` があれば、そのレビュアーの CHANGES は人が見送ると決めたもの（`review/round-<N>/human.md`）。PASS と同じに扱い、同じ指摘を理由に ESCALATE しない。受け入れテストを流さない job（`acceptance/` に `result.md` が無い）は、画面は未確認として扱う。それだけを理由に ESCALATE せず、人の PR レビューで画面を見る旨を decision.md の Summary に書く
 - 変更が spec のタスク分割（担当パス）と AC の範囲に収まっている
 
 コードのレビュアーの「## 波及の範囲」で安全の根拠が「未証明」でも、それだけで ESCALATE しない（人に見てほしい点として PR のレビューページに出る）。ただし、その根拠が下のお金・権限・マイグレーション・外部連携に関わるなら、下の条件として扱う。

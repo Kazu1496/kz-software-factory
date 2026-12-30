@@ -77,3 +77,5 @@ D6 PR のあと                         テストチケット・操作マニュ�
 **feature・bugfix の work に refactoring を入れない**（`rules/no-refactor-in-feature-bugfix.md`）。調査・分析や PR レビューで refactoring の候補が見つかったら、人に確かめてから別の work（種別 refactor）として起票する。builder の「refactor の提案」の問いも同じに扱う。
 
 種別ごとに factory がかける手間（受け入れテスト・テストの範囲・レビュー・approver・周回）は `factory/config.json` の `kinds` が決める。人に見せる plan の冒頭で、その種別で何を流して何を省くかを 1 行で伝える。
+
+**軽い道**（`## 道` を `light`。種別とは別の軸）: 規約と CI が整ったリポの小さい変更を、「実装 → gate → コードのレビュー 1 回 → PR → CI」で回す。**人が「軽い道で」と言ったときだけ書く**。条件（影響面に money・auth・pii が無い・リスク low・タスク 1 つ・パックが `light_lane` を宣言。今は sample-board だけ）に合いそうなら、使えることを 1 行で伝えてよいが、決めるのは人。設計ゲートが条件を確かめ、外れていれば拒否する。軽い道に入れるためにリスクや影響面を軽く書かない。

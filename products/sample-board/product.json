@@ -23,17 +23,55 @@
       "remote": "example/sample-board",
       "role": "be",
       "test_globs": [
-        "test/*"
+        "packages/*.test.ts",
+        "packages/*.test.tsx"
       ],
       "protected_paths": [
-        ".github/*",
-        ".clasp.json"
+        ".github/CODEOWNERS",
+        ".github/pull_request_template.md",
+        ".github/workflows/check.yml",
+        ".github/dependabot.yml"
       ],
       "playbook": "playbooks/sample-board.md",
       "repo_rules": [
-        "README.md"
-      ]
+        "README.md",
+        "CLAUDE.md",
+        "docs/conventions.md",
+        "docs/decisions.md"
+      ],
+      "screens": [
+        "packages/web/index.html",
+        "packages/web/public/*",
+        "packages/web/src/*"
+      ],
+      "ci_checks": "^test$",
+      "ci_also": "^Release note$",
+      "light_lane": true,
+      "merge_needs_latest": true,
+      "setup": "setup/sample-board.sh"
     }
   },
-  "_example": "Fictional integration fixture. Configure your own application before use."
+  "_example": "Fictional integration fixture. Configure your own application before use.",
+  "api_contract": {
+    "source": "docs/conventions.md の「API の形」",
+    "prefix": "/rpc",
+    "verbs": [
+      "get",
+      "list",
+      "create",
+      "update",
+      "delete",
+      "save",
+      "remove",
+      "add",
+      "fetch",
+      "test"
+    ],
+    "except": [
+      "POST /rpc/mcp"
+    ]
+  },
+  "adapters": {
+    "env": "adapters/env.sh"
+  }
 }

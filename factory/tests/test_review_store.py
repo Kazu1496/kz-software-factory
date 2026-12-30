@@ -79,7 +79,9 @@ class BuildReviewTest(unittest.TestCase):
         self.assertEqual(built["undecided"], 3)
 
 
-class PostTest(FakeGh, unittest.TestCase):
+class PostBase(FakeGh):
+    """投稿のテストの土台（偽の gh・ページの作業フォルダ・state と、書き込みの手助け）"""
+
     def setUp(self):
         super().setUp()
         self.calls = self.dir / "calls"
@@ -112,6 +114,8 @@ class PostTest(FakeGh, unittest.TestCase):
         self.assertEqual(self.payloads(), [])  # GitHub には送っていない
         return cm.exception
 
+
+class PostTest(PostBase, unittest.TestCase):
     def test_posts_records_and_archives(self):
         self.line("s01_1", 2)
         self.submit()
@@ -302,6 +306,118 @@ class BuildDataTest(FakeGh, unittest.TestCase):
         meta = json.loads(out.with_suffix(".meta.json").read_text())
         self.assertEqual((meta["head"], meta["factory_job"]), ("h1", "TASK-1/x"))
         self.assertEqual(meta["diff_lines"]["a.py"]["R"], [1, 2, 3])
+
+
+class RoundTest(PostBase, unittest.TestCase):
+    """投稿に成功したらそのページのラウンドを rounds.json に確定する（再レビューの起点になる）"""
+
+    def rounds(self):
+        return json.loads(self.html.with_suffix(".rounds.json").read_text())["rounds"]
+
+    def test_post_finalizes_the_round_of_the_page(self):
+        self.line("s01_1", 2)
+        self.submit()
+        rec = self.post()
+        self.assertEqual(rec["round"], 1)
+        [r] = self.rounds()
+        self.assertEqual((r["round"], r["head"], r["previous_head"], r["event"], r["url"]),
+                         (1, "h1", None, "COMMENT", "https://github.com/o/r/pull/7#pullrequestreview-1"))
+        self.assertEqual(RS.finalized_round(self.meta, self.html)["round"], 1)
+        # 同じ head にもう一度（force で）投稿しても、ラウンドは増えない
+        self.line("s01_2", 1)
+        self.submit()
+        with self.assertRaises(RS.PostError) as cm:
+            self.post()
+        self.assertEqual(cm.exception.extra["finalized"]["round"], 1)
+        self.post(force=True)
+        self.assertEqual(len(self.rounds()), 1)
+
+    def test_next_round_starts_from_the_finalized_head(self):
+        self.line("s01_1", 2)
+        self.submit()
+        self.post()
+        # 作者が直して PR が h2 に。再レビューのページは previous_head = h1 で作られる
+        (self.calls / "head").write_text("h2")
+        self.meta = {**self.meta, "head": "h2", "previous_head": "h1"}
+        self.assertIsNone(RS.finalized_round(self.meta, self.html))
+        self.line("s01_1", 2)
+        self.submit()
+        self.assertEqual(self.post()["round"], 2)
+        self.assertEqual([(r["round"], r["head"], r["previous_head"]) for r in self.rounds()],
+                         [(1, "h1", None), (2, "h2", "h1")])
+
+    def test_rounds_are_derived_from_posts_for_older_pages(self):
+        posted = self.html.with_suffix(".posted.json")
+        posted.write_text(json.dumps({"posts": [{"head": "h0", "event": "COMMENT", "url": "u0"},
+                                                {"head": "h0", "event": "COMMENT", "url": "u0b"},
+                                                {"head": "h1", "event": "APPROVE", "url": "u1"}]}))
+        self.assertEqual([(r["round"], r["head"], r["previous_head"], r["url"]) for r in RS.read_rounds(self.html)],
+                         [(1, "h0", None, "u0"), (2, "h1", "h0", "u1")])
+        self.assertEqual(RS.finalized_round(self.meta, self.html)["round"], 2)
+
+    def test_manual_post_is_recorded_like_the_button(self):
+        self.line("s01_1", 2)
+        self.submit()
+        rec = RS.record_manual_post(self.meta, self.state, "COMMENT", "https://github.com/o/r/pull/7#r2", self.html)
+        self.assertEqual((rec["round"], rec["via"], rec["comments"]), (1, "manual", 1))
+        self.assertEqual(RS.read_posts(self.html.with_suffix(".posted.json"))[0]["url"], "https://github.com/o/r/pull/7#r2")
+        self.assertEqual(RS.State(self.state.path).snapshot()["lines"], {})
+
+    def test_manual_post_counts_badges_from_the_sent_payload(self):
+        self.line("s01_1", 2)
+        self.submit()
+        sent = {"commit_id": "h1", "body": "全体", "comments": [{"path": "a.py", "line": 2, "side": "RIGHT", "body": f"{IMO}\n\n直す"}]}
+        rec = RS.record_manual_post(self.meta, self.state, "COMMENT", "u", self.html, sent)
+        self.assertEqual((rec["comments"], rec["badges"]), (1, {"imo": 1}))
+
+    def test_posts_missing_from_rounds_json_are_added(self):
+        # rounds.json を書かない古いサーバが、確定のあとに次の head へ投稿した
+        self.html.with_suffix(".rounds.json").write_text(json.dumps({"rounds": [{"round": 1, "head": "h0", "previous_head": None}]}))
+        self.html.with_suffix(".posted.json").write_text(json.dumps({"posts": [{"head": "h0"}, {"head": "h1", "url": "u1"}]}))
+        self.assertEqual([(r["round"], r["head"], r["previous_head"]) for r in RS.read_rounds(self.html)],
+                         [(1, "h0", None), (2, "h1", "h0")])
+        self.assertEqual(RS.finalized_round(self.meta, self.html)["round"], 2)
+
+
+class FinalizedPageServerTest(FakeGh, unittest.TestCase):
+    """確定したページは、サーバが自分用メモ以外の保存を断り、/head で確定を知らせる"""
+
+    def setUp(self):
+        super().setUp()
+        self.gh("#!/bin/sh\necho h1\n")
+        page = self.dir / "page"
+        page.mkdir()
+        self.html = page / "review.html"
+        self.html.write_text("<html></html>")
+        self.html.with_suffix(".meta.json").write_text(json.dumps({"repo": "o/r", "pr": 7, "head": "h1"}))
+        self.html.with_suffix(".rounds.json").write_text(json.dumps({"rounds": [{"round": 1, "head": "h1", "event": "COMMENT"}]}))
+        # 起動中のページの登録（~/.claude/pr-review/pages）を汚さないよう HOME も一時フォルダにする
+        env = {**os.environ, "PR_REVIEW_METRICS_DB": str(self.dir / "m.sqlite"), "HOME": str(self.dir)}
+        self.proc = subprocess.Popen([sys.executable, str(PR_REVIEW / "serve-review-page.py"), str(self.html)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
+        self.addCleanup(self.proc.wait)
+        self.addCleanup(self.proc.terminate)
+        self.url = re.match(r"READY (\S+)", self.proc.stdout.readline()).group(1).rstrip("/")
+
+    def req(self, path, body=None):
+        import urllib.error
+        import urllib.request
+        data = json.dumps(body).encode() if body is not None else None
+        r = urllib.request.Request(self.url + path, data=data, headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(r, timeout=10) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_finalized_page_refuses_edits_but_keeps_notes(self):
+        code, head = self.req("/head")
+        self.assertEqual((code, head["finalized"]["round"], head["changed"]), (200, 1, False))
+        code, body = self.req("/save", {"kind": "lines", "id": "s01_1", "value": {"text": "x"}})
+        self.assertEqual(code, 409)
+        self.assertIn("ラウンド 1", body["error"])
+        self.assertEqual(self.req("/save", {"kind": "notes", "id": "s01", "value": {"text": "メモ"}})[0], 200)
+        self.assertEqual(json.loads(self.html.with_suffix(".state.json").read_text())["lines"], {})
 
 
 if __name__ == "__main__":

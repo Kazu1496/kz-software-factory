@@ -17,7 +17,9 @@ factory の job との紐付けは、/factory run <job> で始まったセッシ
 import json
 import os
 import re
+import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import costs as C
@@ -103,6 +105,14 @@ def _tool_label(tool):
     return f"{name}: {str(detail).splitlines()[0][:100]}" if str(detail).strip() else name
 
 
+def epoch(at):
+    """トランスクリプトの時刻（ISO 8601）を epoch 秒に。読めなければ 0。"""
+    try:
+        return datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return 0
+
+
 class _Scan:
     """トランスクリプト 1 本を前から読んだ結果。次は増えた分（前に読んだ位置から）だけ読む。"""
 
@@ -110,6 +120,9 @@ class _Scan:
         self.offset = 0
         self.info = {"last_human": None, "last_human_at": None, "last_reply": None, "last_tool": None,
                      "last_at": None, "model": None, "branch": None}
+        # 最後の返事が API のエラー（利用上限など）なら {at, first_at, kind, limit, resets_at, text}。
+        # first_at は、続きが動かないまま重なったエラーの最初の時刻（送り直してまた当たっても変わらない）
+        self.error = None
         self.usage = {}  # message id → (出力トークン, model, usage)。同じ id は出力トークンの多い行を採る
 
     def feed(self, d):
@@ -123,8 +136,14 @@ class _Scan:
         if d.get("type") == "assistant":
             m = d.get("message", {})
             model = m.get("model") or ""
-            if model and not model.startswith("<"):
+            if d.get("isApiErrorMessage"):
+                quota = d.get("quotaLimits") or {}
+                at = epoch(d.get("timestamp"))
+                self.error = {"at": at, "first_at": self.error["first_at"] if self.error else at, "kind": d.get("error"), "limit": quota.get("rateLimitType"),
+                              "resets_at": quota.get("resetsAt"), "text": _text(m.get("content")).strip()}
+            elif model and not model.startswith("<"):
                 info["model"] = model
+                self.error = None  # エラーのあとに続きが動いた
             mid, u = m.get("id"), m.get("usage") or {}
             out = u.get("output_tokens", 0)
             if mid and model and (mid not in self.usage or out >= self.usage[mid][0]):
@@ -147,10 +166,16 @@ class _Scan:
 
 
 _scans = {}  # path → _Scan
+_scan_lock = threading.Lock()  # ダッシュボードでは、画面の要求と通知のスレッドが同じトランスクリプトを読む
 
 
 def scan(path):
     """path の _Scan。前に読んだ位置から増えた分だけ読む（小さくなっていたら読み直す）。"""
+    with _scan_lock:
+        return _scan(path)
+
+
+def _scan(path):
     sc = _scans.get(path)
     try:
         size = path.stat().st_size
@@ -175,18 +200,22 @@ def scan(path):
     return sc
 
 
-_job_cache = {}  # path → job id（最初のメッセージは変わらないので 1 回だけ読む）
+_job_cache = {}  # path → (job id, 読んだときの大きさ)
 
 
 def orchestrated_job(path):
-    if path in _job_cache:
-        return _job_cache[path]
+    """/factory run <job> で始まったセッションの job の id。見つかれば覚え、無ければファイルが増えるたびに読み直す
+    （始まったばかりのセッションには、まだ /factory run が書かれていないことがある）。"""
     try:
+        size = path.stat().st_size
+        hit = _job_cache.get(path)
+        if hit and (hit[0] or hit[1] == size):
+            return hit[0]
         with open(path) as f:
             jid = C._orchestrated_job(f)
     except (OSError, ValueError):
-        jid = None
-    _job_cache[path] = jid
+        return None
+    _job_cache[path] = (jid, size)
     return jid
 
 
@@ -205,6 +234,67 @@ def subagents_running(path, within_sec=120, now=None):
         except OSError:
             pass
     return n
+
+
+def _mtime(path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0
+
+
+def _last_active(path, sc):
+    """セッションが最後に動いた時刻（epoch 秒）。本人の最後の行と、サブエージェントの最後の書き込みの新しいほう。"""
+    return max([epoch(sc.info["last_at"]), *(_mtime(p) for p in (path.with_suffix("") / "subagents").glob("*.jsonl"))])
+
+
+_titles = {}  # セッション id → Desktop の一覧の名前
+
+
+def _desktop_title(session_id):
+    """閉じているセッションの、Desktop の一覧での名前。見つからなければ None。"""
+    if session_id not in _titles:
+        for p in DESKTOP_SESSIONS_DIR.glob("*/*/local_*.json"):
+            try:
+                d = json.loads(p.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(d, dict) and d.get("cliSessionId") and d.get("title"):
+                _titles[d["cliSessionId"]] = d["title"]
+    return _titles.setdefault(session_id, None)
+
+
+def job_sessions(jobs):
+    """job を動かしているセッション。{job id: {session_id, name, live, status, active_at, error}}（見つからない job は入れない）。
+
+    jobs は {job id: job フォルダ}。/factory run <job> で始まったセッションか、その job の brief を渡したサブエージェントの
+    親を探す（閉じたものも含む）。複数あれば、その job のために最後に動いたもの（レビュー画面だけを作った別のセッションが、
+    いま別の用件で動いていても選ばない）。"""
+    if not jobs:
+        return {}
+    found = {jid: {} for jid in jobs}  # {トランスクリプト: この job のサブエージェントの最後の書き込み。本人が動かしていれば None}
+    root = C.transcripts_dir()
+    for path in root.glob("*.jsonl"):
+        jid = orchestrated_job(path)
+        if jid in found:
+            found[jid][path] = None
+    markers = {f"Job folder: {jd}/": jid for jid, jd in jobs.items()}
+    for path in root.glob("*/subagents/*.jsonl"):
+        read = C._cached(path, C._read_subagent)
+        for marker, jid in markers.items() if read else ():
+            parent = root / f"{path.parents[1].name}.jsonl"
+            if marker in read[0] and found[jid].get(parent, 0) is not None:
+                found[jid][parent] = max(found[jid].get(parent, 0), _mtime(path))
+    out = {}
+    for jid, paths in found.items():
+        scans = [(p, sc) for p in paths if (sc := scan(p))]
+        if not scans:
+            continue
+        path, sc = max(scans, key=lambda x: _last_active(*x) if paths[x[0]] is None else paths[x[0]])
+        reg = find(path.stem) or {}
+        out[jid] = {"session_id": path.stem, "name": reg.get("name") or _desktop_title(path.stem), "live": bool(reg),
+                    "status": reg.get("status"), "active_at": _last_active(path, sc), "error": sc.error}
+    return out
 
 
 SECTION_NAMES = {"pinned": "ピン留め", "routines": "ルーティン", "sessions": "セッション"}

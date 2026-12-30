@@ -184,7 +184,7 @@ class ProfileTest(KindCase):
         self.to_gate()
         out = self.job("brief", JOB_ID, "calc").stdout
         self.assertIn("Kind: bugfix", out)
-        self.assertIn("Test scope: affected", out)
+        self.assertIn("Test scope: importers", out)
         self.assertIn("Baseline: 再現テストだけのコミット", out)
 
     def test_refactor_rounds_and_flags(self):
@@ -243,7 +243,7 @@ class GateTest(KindCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         checks = (self.work / "job" / "tasks" / "calc" / "round-1" / "checks.md").read_text()
         self.assertIn("## 起点との比較", checks)
-        self.assertIn("範囲 affected", checks)
+        self.assertIn("範囲 importers", checks)
         self.assertEqual(sh("git", "branch", "--show-current", cwd=self.wt()).stdout.strip(), "release/TASK-9002")
 
     def seed_test(self):
@@ -279,8 +279,8 @@ class GateTest(KindCase):
                                 "\n## テストの変更\n- apps/foo/tests/test_calc.py: import の付け替え\n")
         self.assertEqual(r.returncode, 0, r.stdout)
         log = (self.checks / "scope.log").read_text()
-        self.assertIn("scope=affected skip=1", log)  # 起点との比較（lint なし）
-        self.assertIn("scope=affected skip=0", log)  # 本番の checks
+        self.assertIn("scope=importers skip=1", log)  # 起点との比較（lint なし）
+        self.assertIn("scope=importers skip=0", log)  # 本番の checks
 
     def test_gate_refuses_added_skip_in_tests(self):
         # #297: テストのファイルに足した skip・only は、種別を問わず FAIL
@@ -424,7 +424,7 @@ class EnvDestroyTest(KindCase):
         self.to_human_review()
         self.finish_steps()
         self.assertEqual(self.job("advance", JOB_ID, "done").returncode, 0)
-        self.assertIn(f"destroy {self.state()['integration']['branch']}", self.destroys())
+        self.assertIn(f"destroy {self.state()['integration']['branch']} --product sample-product", self.destroys())
 
     def test_cleanup_destroys_screen_of_a_no_screen_job(self):
         self.to_human_review()
@@ -434,7 +434,7 @@ class EnvDestroyTest(KindCase):
         env = {k: v for k, v in self.env.items() if k != "FACTORY_DRY_REMOTE"}
         r = sh("python3", str(WORKSPACE / "factory" / "bin" / "job"), "cleanup", JOB_ID, env=env, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(f"destroy {self.state()['integration']['branch']}", self.destroys())
+        self.assertIn(f"destroy {self.state()['integration']['branch']} --product sample-product", self.destroys())
 
 
 class CommentsReviewerTest(KindCase):

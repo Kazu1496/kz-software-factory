@@ -157,6 +157,26 @@ class CleanupTest(FactoryCase):
         drops = [line for line in calls.read_text().splitlines() if line.startswith("--drop")]
         self.assertEqual(drops, ["--drop sample_task9001_calc", "--drop sample_task9001_sample_work_int"])
 
+    def test_drops_attackers_test_dbs(self):
+        products = self.root / "products"
+        shutil.copytree(WORKSPACE / "products" / "sample-product", products / "sample-product")
+        calls = self.root / "testdb-calls"
+        (products / "sample-product" / "adapters" / "testdb.sh").write_text(f'echo "$@" >> {calls}\n')
+        self.env["FACTORY_PRODUCTS"] = str(products)
+        self.env.pop("FACTORY_SKIP_TESTDB")
+        self.to_done()
+        job = self.state()
+        job["reviewers"]["adversarial"] = "opus"
+        job["attackers"] = ["input", "state"]
+        (self.work / "job" / "job.json").write_text(json.dumps(job, ensure_ascii=False))
+        self.restamp()
+        env = {k: v for k, v in self.env.items() if k != "FACTORY_DRY_REMOTE"}
+        r = self.cleanup(env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        drops = [line for line in calls.read_text().splitlines() if line.startswith("--drop")]
+        self.assertEqual(drops, ["--drop sample_task9001_calc", "--drop sample_task9001_calc_atk_input",
+                                 "--drop sample_task9001_calc_atk_state", "--drop sample_task9001_sample_work_int"])
+
 
 if __name__ == "__main__":
     unittest.main()

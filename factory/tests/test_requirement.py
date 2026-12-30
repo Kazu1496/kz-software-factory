@@ -56,6 +56,18 @@ class RequirementCreateTest(FactoryCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("警告: REQ-100: 資産性の判断がまだ", r.stdout)
 
+    def test_notice_can_be_skipped_with_reason(self):
+        self.assertEqual(self.record(size="5-Medium-Normal").returncode, 0)
+        self.assertIn("--notified REQ-100 --none", self.job("create", JOB_ID).stderr)
+        empty = self.job("requirement", JOB_ID, "--notified", "REQ-100", "--none", input="")
+        self.assertEqual(empty.returncode, 1)
+        ok = self.job("requirement", JOB_ID, "--notified", "REQ-100", "--none", input="運用の開始前に設計した")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn("依頼しない（運用の開始前に設計した）", self.job("requirement", JOB_ID).stdout)
+        r = self.job("create", JOB_ID)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("資産性の判断がまだ", r.stdout)
+
     def test_super_large_counts_as_target(self):
         self.assertEqual(self.record(size="6-ExtraLarge").returncode, 0)
         self.assertEqual(self.job("create", JOB_ID).returncode, 1)
@@ -85,6 +97,8 @@ class RequirementCreateTest(FactoryCase):
         self.assertEqual(self.job("create", JOB_ID).returncode, 0)
         self.assertEqual(self.job("requirement", JOB_ID, "--set", '{"REQ-100": {"judgment": "資産"}}').returncode, 0)
         self.assertEqual(self.state()["requirement"]["implements"]["REQ-100"]["judgment"], "資産")
+        skip = self.job("requirement", JOB_ID, "--notified", "REQ-100", "--none", input="不要")
+        self.assertEqual(skip.returncode, 1)  # 送った記録を消さない
         self.assertIn("抜けは無い", self.job("requirement", JOB_ID).stdout)
 
 

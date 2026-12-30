@@ -17,15 +17,16 @@
 
 ## D2. work の plan
 
-`<DD>/works/<slug>/` に、スコープに応じて要る plan を作る（ファイル名は `plan-<リポの役割や画面>.md`。SAMPLE なら `plan-be.md`・`plan-fe-console.md`・`plan-fe-customer.md`）。各 plan に次の節を書く（書式は templates.md。`factory/bin/job create` がこれを読んで検査する）。
+`<DD>/works/<slug>/` に、スコープに応じて要る plan を作る（ファイル名は `plan-<リポの役割や画面>.md`。SAMPLE なら `plan-be.md`・`plan-fe-console.md`・`plan-fe-customer.md`）。work に A1・S1 のような短いラベルを付けたら、plan の 1 行目の括弧の先頭に書く（`# plan-be: 依頼の送信（S1・<チケット>）`。ダッシュボードが job の名前の前に出す）。各 plan に次の節を書く（書式は templates.md。`factory/bin/job create` がこれを読んで検査する）。
 
 | 節 | 中身 |
 |---|---|
 | `## 受け入れ条件` | `AC-n` の表。外から確かめられる形で。以降のテスト・受け入れ観点・レビューの基準になるので、いちばん丁寧に人と合意する |
 | `## 外部前提の確認` | plan が当てにする既存の事実（既存 API の形・スキーマ・関数の挙動・採番の空き・外部サービスの必須項目）ごとに、確かめた場所（`file:line`・コミット・`#PR`・URL・コマンド）。覚えや推測で書かない |
 | `## 種別` | feature / bugfix / refactor（SKILL.md「タスクの種別を決める」。bugfix・refactor は templates.md の種別ごとの節も書く。refactor は受け入れ条件の代わりに不変条件） |
-| `## リスク` | low / medium / high（レビュアーのモデルが決まる） |
-| `## 影響面` | money / auth / pii / ui / none（レビュアーが決まる） |
+| `## 道` | 任意。人が軽い道を選んだときだけ `light`（SKILL.md「タスクの種別を決める」の軽い道）。書かなければ今の道 |
+| `## リスク` | low / medium / high（builder のモデルが決まる） |
+| `## 影響面` | money / auth / pii / ui / none（レビュアーとそのモデルが決まる） |
 | `## API 契約` | 役割が fe の plan に必須。エンドポイント・リクエストとレスポンスの形・enum・nullable・権限。FE は BE の実装を待たずにこれで作る |
 | `## タスク分割` | 1 タスク = 1 リポ・1 ブランチ・1 PR。担当パス・依存・AC の割り当て。書き方は [handoff.md](handoff.md)「1. job を渡す」 |
 | `## 参照 Figma` | デザインがあれば node-id 付きの URL（人に聞いてもらう） |

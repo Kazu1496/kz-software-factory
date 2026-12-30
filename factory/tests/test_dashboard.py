@@ -11,6 +11,8 @@ import os
 import socket
 import struct
 import subprocess
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -236,7 +238,7 @@ class ReviewFixLaneTest(DashboardServer, PostedCase):
 
     def test_untaken_fix_post_waits_for_agent(self):
         self.to_human_review_with_pr()
-        self.write_posts(post(self.wt_head()))
+        self.write_posts(post(self.wt_head(), at=now()))
         job = self.summary()
         self.assertEqual(job["review_fix"], {"phase": "take", "tasks": ["calc"]})
         self.assertEqual(job["attention"], [])  # 人はもう投稿した。次はエージェントの番
@@ -367,8 +369,8 @@ class ReviewApiTest(DashboardServer, FakeGhPosted):
 
     def page(self, data=True):
         self.to_human_review_with_pr()
+        self.assertEqual(self.job("review-page", JOB_ID, "calc").returncode, 0)
         d = self.work / "job" / "review-page" / "calc"
-        d.mkdir(parents=True, exist_ok=True)
         if data:
             (d / "review.data.json").write_text(json.dumps({"h1": "足し算", "page": {"head": self.HEAD, "factoryJob": JOB_ID}, "steps": [], "findings": []}))
         (d / "review.meta.json").write_text(json.dumps({
@@ -429,12 +431,62 @@ class ReviewApiTest(DashboardServer, FakeGhPosted):
         self.assertEqual(code, 404)
         self.assertIn("review.data.json", body["error"])
 
+    def edit_job(self, **changes):
+        path = self.work / "job" / "job.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), **changes}, ensure_ascii=False))
+        self.restamp()
+
+    def test_get_refuses_data_of_an_older_round_until_rebuilt(self):
+        d = self.page()
+        old = (d / "review.data.json").read_text()
+        rnd = json.loads((self.work / "job" / "job.json").read_text())["review_round"]
+        self.edit_job(review_round=rnd + 1)  # 作り直して human-review に戻り、データは前の round のまま（#455）
+        code, body = self.review()
+        self.assertEqual(code, 404)
+        self.assertIn("組み直し待ち", body["error"])
+        self.assertEqual(self.job("review-page", JOB_ID, "calc").returncode, 0)
+        self.assertEqual(self.review()[0], 404)  # 頼んだだけで、まだ書かれていない
+        (d / "review.data.json").write_text(old)
+        self.assertEqual(self.review()[0], 200)
+
+    def test_get_keeps_serving_when_the_branch_moves_without_rework(self):
+        """組み直しが来ない状態（作り直しを通らないコミット・完了した job）では画面を止めない。"""
+        self.page()
+        wt = json.loads((self.work / "job" / "job.json").read_text())["tasks"]["calc"]["worktree"]
+        before = self.wt_head()
+        subprocess.run(["git", "-C", wt, "commit", "-q", "--allow-empty", "-m", "TASK-9002 あとから足した"], check=True)
+        self.assertNotEqual(self.wt_head(), before)
+        self.assertEqual(self.review()[0], 200)
+        rnd = json.loads((self.work / "job" / "job.json").read_text())["review_round"]
+        self.edit_job(stage="done", review_round=rnd + 1)
+        self.assertEqual(self.review()[0], 200)
+
+    def test_take_review_fix_sets_aside_review_data(self):
+        d = self.page()
+        self.write_posts(post(self.wt_head()))
+        self.assertEqual(self.job("take-review", JOB_ID).returncode, 0)
+        self.assertFalse((d / "review.data.json").exists())
+        self.assertTrue((d / "review.data.prev.json").exists())
+        self.assertEqual(self.review()[0], 404)
+
     def test_unknown_job_task_and_paths_are_refused(self):
         self.page()
         for job, task in (("TASK-1/none", "calc"), (JOB_ID, "nope"), (JOB_ID, "../calc"), (JOB_ID, "calc/../../x"), ("../job", "calc")):
             self.assertEqual(self.review(job, task)[0], 404, (job, task))
             code, _ = self.request("/api/review/save", {"job": job, "task": task, "kind": "notes", "id": "s01", "value": {"text": "x"}})
             self.assertEqual(code, 404, (job, task))
+
+    def test_login_files_are_not_served(self):
+        d = self.work / "job" / "acceptance" / "round-1"
+        d.mkdir(parents=True)
+        for name, code in (("env.md", 200), ("login-url.txt", 404), (".login-url.txt.state.json", 404)):
+            (d / name).write_text("x")
+            url = f"http://127.0.0.1:{self.port}/api/file?job={JOB_ID}&path=acceptance/round-1/{name}"
+            try:
+                got = urllib.request.urlopen(url).status
+            except urllib.error.HTTPError as e:
+                got = e.code
+            self.assertEqual(got, code, name)
 
     def test_save_survives_restart(self):
         d = self.page()
@@ -496,6 +548,92 @@ def load_dashboard():
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader("factory_dashboard", loader))
     loader.exec_module(module)
     return module
+
+
+class JobLabelTest(unittest.TestCase):
+    """plan の見出しから、work に付けたラベル（S1・A2 など）を取る。"""
+
+    def label(self, specs):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, heads in specs.items():
+                (Path(tmp) / name).mkdir()
+                for i, head in enumerate(heads):
+                    (Path(tmp) / name / f"plan-{i}.md").write_text(head + "\n\n## 種別\n（Z9）\n")
+            return load_dashboard().job_label(Path(tmp))
+
+    def test_label_at_the_start_of_the_parentheses(self):
+        for head, want in (("# plan-be: 依頼の送信（S1・TASK-1）", "S1"), ("# plan-be: 依頼者（A6）", "A6"),
+                           ("# plan-be: もとの値を返す（L1 の前・TASK-1）", ""), ("# plan-be: 名前（TASK-1）", ""), ("# plan: 名前", "")):
+            with self.subTest(head):
+                self.assertEqual(self.label({"spec-v1": [head]}), want)
+
+    def test_uses_the_latest_spec_and_joins_different_labels(self):
+        self.assertEqual(self.label({"spec-v2": ["# plan-be: 旧（A1）"], "spec-v10": ["# plan-be: 新（A2）", "# plan-fe: 新（F1）", "# plan-x: 新（A2）"]}), "A2・F1")
+
+    def test_no_spec(self):
+        self.assertEqual(self.label({}), "")
+
+
+class SharedTest(unittest.TestCase):
+    """重い計算の使い回し。遅い計算の途中に来た取得が、同じ計算を並べて走らせない。"""
+
+    def setUp(self):
+        self.d = load_dashboard()
+
+    def test_concurrent_gets_share_one_computation(self):
+        calls = []
+
+        def make():
+            calls.append(1)
+            time.sleep(0.2)
+            return len(calls)
+
+        shared, got = self.d.Shared(make, 60), []
+        threads = [threading.Thread(target=lambda: got.append(shared.get())) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(got, [1] * 5)
+
+    def test_recomputes_after_ttl(self):
+        make = mock.Mock(side_effect=["a", "b"])
+        shared = self.d.Shared(make, 60)
+        with mock.patch.object(self.d.time, "monotonic", return_value=100.0) as clock:
+            self.assertEqual(shared.get(), "a")
+            clock.return_value = 159.0
+            self.assertEqual(shared.get(), "a")
+            clock.return_value = 161.0
+            self.assertEqual(shared.get(), "b")
+
+    def test_zero_ttl_never_returns_a_computation_started_before_the_request(self):
+        state, started, calls = {"v": "書く前"}, threading.Event(), []
+
+        def make():
+            calls.append(1)
+            v = state["v"]
+            started.set()
+            time.sleep(0.3)
+            return v
+
+        shared, late = self.d.Shared(make, 0), []
+        first = threading.Thread(target=shared.get)
+        first.start()
+        started.wait()
+        state["v"] = "書いたあと"
+        threads = [threading.Thread(target=lambda: late.append(shared.get())) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in [first, *threads]:
+            t.join()
+        self.assertEqual(late, ["書いたあと"] * 4)
+        self.assertEqual(len(calls), 2)
+
+    def test_failed_computation_is_retried(self):
+        shared = self.d.Shared(mock.Mock(side_effect=[OSError("読めない"), "ok"]), 60)
+        with self.assertRaises(OSError):
+            shared.get()
+        self.assertEqual(shared.get(), "ok")
 
 
 class NotifierTest(unittest.TestCase):

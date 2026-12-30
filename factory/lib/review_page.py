@@ -69,6 +69,17 @@ def find_section(secs, *prefixes):
     return None
 
 
+def whole_section(text, prefix):
+    """prefix で始まる見出し（## / ###）から、同じか浅い次の見出しまで。無ければ空。
+    `##` なら ### の小見出しの中も含む（job・gate が plan を読むときと同じ範囲）。"""
+    m = re.search(rf"^(#{{2,3}})[ \t]+{re.escape(prefix)}.*$", text, re.M)
+    if not m:
+        return ""
+    body = text[m.end():]
+    end = re.search(rf"^#{{2,{len(m.group(1))}}}[ \t]", body, re.M)
+    return body[:end.start()] if end else body
+
+
 def bullets(body):
     """トップレベルの箇条書き（- / * / 1.）を、続きの行を足した 1 件ずつに。"""
     items = []
@@ -127,14 +138,14 @@ def plan_requirements(plan_name, plan_text, acs):
     goal = first_paragraph(find_section(secs, "やること", "目的", "背景") or "")
     stem = Path(plan_name).stem
     done = []
-    ac_rows = table_rows(find_section(secs, "受け入れ条件") or "")
+    ac_rows = table_rows(whole_section(plan_text, "受け入れ条件"))
     for cells in ac_rows:
         if len(cells) >= 2 and cells[0] in acs:
             done.append({"text": md_inline(cells[1]), "src": f"{stem} {cells[0]}"})
     if not ac_rows:
         done = [{"text": md_inline(b), "src": f"{stem} 不変条件"}
-                for b in bullets(find_section(secs, "不変条件") or "")]
-    not_doing = [md_inline(b) for b in bullets(find_section(secs, "やらないこと") or "")]
+                for b in bullets(whole_section(plan_text, "不変条件"))]
+    not_doing = [md_inline(b) for b in bullets(whole_section(plan_text, "やらないこと"))]
     return goal, done, not_doing
 
 

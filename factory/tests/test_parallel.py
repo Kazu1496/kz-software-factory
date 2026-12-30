@@ -318,9 +318,11 @@ class ParallelTest(FactoryCase):
         self.assertNotIn("login.example", (d / "env.md").read_text())  # ログイン URL の中身は書き写さない
         self.assertIn("acceptance/features/README.md", (d / "env.md").read_text())  # パックの機能マップの場所
         self.assertTrue((d / "login-url.txt").exists())
+        (d / ".login-url.txt.state.json").write_text("{}")  # lib.mjs が残すログインの状態
         self.assertIn("accept ", self.job("next", JOB_ID).stdout)
         self.assertEqual(self.job("env", JOB_ID, "down").returncode, 0)
         self.assertFalse((d / "login-url.txt").exists())
+        self.assertFalse((d / ".login-url.txt.state.json").exists())
 
     def test_env_up_refuses_without_e2e_cl(self):
         self.to_accepting()
@@ -392,10 +394,7 @@ class ParallelTest(FactoryCase):
         self.assertEqual(self.job("advance", JOB_ID, "approving").returncode, 1)
         r = self.job("advance", JOB_ID, "human-review")
         self.assertEqual(r.returncode, 0, r.stderr)
-        body = (self.work / "job" / "tasks" / "calc" / "pr-body.md").read_text()
-        self.assertIn("approver: APPROVE（round 1 を引き継ぎ", body)
-        self.assertIn("レビュー（ux）: VERDICT: PASS（round 1 を引き継ぎ", body)
-        self.assertIn("受け入れテスト: ACCEPT: PASS（round 1 を引き継ぎ", body)
+        self.assertEqual(self.state()["review_carried"]["by"].get("ux"), 1)
 
     def test_review_changes_carries_only_the_reviewers_whose_scope_did_not_change(self):
         self.to_accepting()

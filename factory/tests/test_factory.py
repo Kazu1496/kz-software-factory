@@ -624,6 +624,21 @@ class FactoryTest(FactoryCase):
         self.assertNotIn("apps/bar.py", self.checks_md())
         self.assertEqual(self.state()["tasks"]["calc"]["start"], start)  # 作り直しで動かさない
 
+    def test_review_brief_uses_job_start_for_reused_branch(self):
+        # TASK-6674 の形: PR の向き先から差分を取ると、前の work のファイルまでレビュアーが指摘する
+        self.prior_work_branch({"apps/bar.py": "x = 1\n"})
+        self.to_reviewing()
+        start = self.state()["tasks"]["calc"]["start"]
+        out = self.job("brief", JOB_ID, "review", "code").stdout
+        self.assertIn(f"Base: {start}", out)
+        self.assertIn("Owned: ", out)
+        self.assertIn("Notes に書く", out)
+
+    def test_review_brief_uses_base_for_new_branch(self):
+        self.to_reviewing()
+        t = self.state()["tasks"]["calc"]
+        self.assertIn(f"Base: {t['base']}.", self.job("brief", JOB_ID, "review", "code").stdout)
+
     def test_new_branch_has_no_start(self):
         self.start()
         self.assertNotIn("start", self.state()["tasks"]["calc"])

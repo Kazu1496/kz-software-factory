@@ -21,6 +21,12 @@
     }
   },
   "default_risk": "medium",
+  "stall": {
+    "start_min": 60,
+    "idle_min": 60,
+    "machine_min": 180,
+    "human_min": 240
+  },
   "gemini": {
     "endpoint": null,
     "fallback": {},
@@ -31,8 +37,10 @@
   },
   "approver_model": "gpt-6-astra",
   "review_page_model": "gpt-6-astra",
+  "shots_model": "gpt-6-astra",
   "surface_reviewers": {
     "money": {
+      "code": "gpt-6-astra",
       "security": "gpt-6-astra",
       "adversarial": "gpt-6-astra"
     },
@@ -71,8 +79,8 @@
       ],
       "baseline": "red",
       "test_scope": {
-        "task": "affected",
-        "integration": "affected"
+        "task": "importers",
+        "integration": "importers"
       },
       "accept": "repro",
       "regression_e2e": true,
@@ -92,24 +100,52 @@
       "freeze_tests": true,
       "baseline": "green",
       "test_scope": {
-        "task": "affected",
-        "integration": "full"
+        "task": "importers",
+        "integration": "importers"
       },
       "drop_reviewers": [
         "ux"
       ],
       "accept": "none",
+      "screenshots": false,
       "approver": "high",
       "max_rounds": 2
     }
   },
+  "lanes": {
+    "light": {
+      "drop_reviewers": [
+        "ux",
+        "comments"
+      ],
+      "accept": "none",
+      "regression_e2e": false,
+      "approver": "never",
+      "review_page": false,
+      "fix_confidence": 3
+    }
+  },
   "prices_usd_per_mtok": {
+    "claude-fable-5-2": {
+      "input": 8.0,
+      "output": 40.0,
+      "cache_write_5m": 10.0,
+      "cache_write_1h": 16.0,
+      "cache_read": 0.2
+    },
     "claude-fable-5-1": {
       "input": 10.0,
       "output": 50.0,
       "cache_write_5m": 12.5,
       "cache_write_1h": 20.0,
       "cache_read": 0.25
+    },
+    "claude-opus-5-6": {
+      "input": 4.0,
+      "output": 20.0,
+      "cache_write_5m": 5.0,
+      "cache_write_1h": 8.0,
+      "cache_read": 0.2
     },
     "claude-opus-5-5": {
       "input": 4.0,
@@ -118,12 +154,19 @@
       "cache_write_1h": 8.0,
       "cache_read": 0.2
     },
+    "claude-sonnet-5-6": {
+      "input": 2.0,
+      "output": 10.0,
+      "cache_write_5m": 2.5,
+      "cache_write_1h": 4.0,
+      "cache_read": 0.1
+    },
     "claude-sonnet-5-5": {
       "input": 2.0,
       "output": 10.0,
       "cache_write_5m": 2.5,
       "cache_write_1h": 4.0,
-      "cache_read": 0.2
+      "cache_read": 0.1
     },
     "claude-haiku-5-5": {
       "input": 0.1,

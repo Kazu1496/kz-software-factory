@@ -10,6 +10,7 @@
   job next <job>                       オーケストレーターが次にやることを 1 行ずつ出す
   job task <job> <task> <stage>        タスクを動かす（build / gate / done / blocked。blocked は理由を stdin で）
   job advance <job> <stage>            job を動かす（integrating / reviewing / human-review / building / done / needs-human）
+                                       （done は CI が通るまで拒否する。関係の無い失敗だと人が確かめたら、理由を stdin で。軽い道では使えない）
   job feedback <job> [<task>...]       人の指摘（stdin）を feedback-<k>.md にし、タスクを rework にして building へ
                                        （plan の担当パスへの追加だけなら受け付け、spec の版を上げる。answer も同じ）
   job take-review <job> [<task>=fix|ok...]  レビューページから人が投稿したもの（review-page/<task>/review.posted.json）を反映する。
@@ -49,11 +50,17 @@
                                        job を取り下げる（理由を stdin で）。設計からやり直すとき。画面を止め、PR は閉じない。
                                        対象事業が資産計上の対象の要件（パックの requirement）を実装する job は、要件の扱い
                                        （ペンディング・開発中止・続ける）の指定が要る
-  job requirement <job> [--set <JSON> | --none | --notified <要件のキー> <メッセージの URL>]
+  job requirement <job> [--set <JSON> | --none | --notified <要件のキー> (<メッセージの URL> | --none)]
                                        work が実装する要件のチケット（SAMPLE は REQ）の記録（{<キー>: {summary, business, size, judgment}}）。
                                        job create の前に work の requirement.json に書き、create が job.json に写す。--none は要件を
-                                       実装しない work（理由を stdin で）、--notified は資産性の判断の依頼を送ったメッセージ。
+                                       実装しない work（理由を stdin で）、--notified は資産性の判断の依頼を送ったメッセージ（依頼しない要件は
+                                       --none で、理由を stdin で。例: 資産計上の運用が始まる前に設計した要件）。
                                        引数を省くと記録と抜けを出す（パックに requirement があれば、抜けがあると create が拒否する）
+  job ci <job>                         human-review の PR の CI が終わるのを待ち、結果を job に記録する（next の ci の行。
+                                       run_in_background で。必須のチェックがあればそれだけ、無ければ全部を見る）。
+                                       落ちたら、落ちたチェックを feedback にしてそのタスクを作り直しへ戻す（exit 1）。
+                                       終わらないまま CI_TIMEOUT_SEC を過ぎた・gh が続けて失敗した・作り直しの上限を
+                                       超えたら exit 2（advance needs-human）
   job review-page <job> <task> [--again]  human-review の PR の、pr-review のレビューページの材料（要件・指摘の種）を用意し、
                                        ダッシュボードのレビュー画面のデータを組み立てるエージェントのプロンプトの頭を出す
                                        （PR ごとのサーバは立てない。移行前に /pr-review で配信していたページは done・cleanup で止める）
@@ -62,13 +69,19 @@
   job design-accept <job> <plan>       受け入れ観点を作るエージェントを起動したことを記録し、書き先を出す
   job env <job> up|down                統合ブランチの画面をパックの env アダプタで起動・停止し、URL とログイン URL を用意する
                                        （accepting と、human-review の間のテストチケット・操作マニュアルのとき）
+  job env <job> before                 PR に載せる「前」の画面（変更の前の中身）を、統合ブランチの画面と並べて起動する（env down で一緒に片付く）
   job accept-start <job> [--again]     受け入れテストを始めたことを記録し、出力先を出す（二重に起動しない）
+  job shots-start <job> [--again]      PR に載せる前後のスクリーンショットの撮影を始めたことを記録し、撮るエージェントのプロンプトを出す
+  job shots-check <job>                撮ったもの（shots.json と画像）を確かめる（撮るエージェントが終わる前に打つ）
+  job shots-skip <job>                 人が、撮らずに進めると決めた（理由を stdin で。PR の本文に理由が載る）
   （design-accept も --again で頼み直せる。エージェントが書かずに終わった・セッションが変わったときだけ）
 
 承認とコスト（P4）:
   job cost <job>                       job のサブエージェントとオーケストレーターのトークンを API 相当の金額にする（目安。作り直す前の試行は別に出す）
   job started <job> <review-<r>|attack-<切り口>|approve> [--again]  レビュアー・敵役・approver を起動したことを記録する（二重に起動しない）
-  job resolve <job>                    approver の ESCALATE を人が決めた（stdin）。作り直さずに PR へ
+  job resolve <job>                    approver の ESCALATE か、レビュアーの CHANGES を人が見送ると決めた、または答えで plan の
+                                       文言だけが変わり、周回の上限で止まったタスクを作り直さないと決めた（stdin）。作り直さずに
+                                       先へ（ESCALATE は PR へ。CHANGES は approver を通す job は approving、通さない job は PR へ）
 
 問いのループ（protocol.md）:
   job ask <job> <questions/new-*.md>   builder の問いを Q-<n> として起票する（builder の hook が呼ぶ）
@@ -77,7 +90,12 @@
                                        チケット（TICKETS。gh を 10 分おき）を 1 行ずつ出す。--until-event は出した周で抜ける
                                        （設計セッションが自分の job を指定して run_in_background で張り、抜けるたびに張り直す。
                                        Monitor は 30 分で切れる。<job> を省くと全 job を見て、ほかの設計セッションの知らせも消費する）
-  job answer <job> <Q-n>... [--matches]  答え（stdin）を A-<n> にする。plan を直してから呼ぶ（仮決定どおりなら --matches）
+                                       POSTED・REPLY・REVIEW-OK は片付くまで 30 分おきに REMIND で 3 回まで知らせ直す。<job> を
+                                       指定して張る（--once 以外）と questions/.watcher.json に張ったセッションを残す（Stop hook の watch-guard が見る）
+  job answer <job> <Q-n>... [--matches] [--rework <task>]... [--keep <task>]...
+                                       答え（stdin）を A-<n> にする。plan を直してから呼ぶ（仮決定どおりなら --matches）。
+                                       作り直すのは、問いを出したタスク・plan の差分が触れるタスクと、その上に積んだ後続。差分から決まらないタスクは
+                                       --rework（作り直す）か --keep（作り直さない）で選ぶ
   job reply <job> <Q-n>                人の答え（stdin）を、plan の直し待ちとして設計セッションへ渡す（ダッシュボードが呼ぶ。
                                        問いは OPEN のまま。設計セッションが plan を直して job answer する）
   job inbox <job> <task>               タスクがまだ見ていない答えを出し、見たことにする（builder の hook が呼ぶ）
@@ -95,6 +113,7 @@
 終了コード: 0 = OK / 1 = 拒否（理由を stderr に出す）/ 2 = 使い方の誤り
 """
 
+import difflib
 import fcntl
 import fnmatch
 import hashlib
@@ -104,6 +123,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -114,8 +134,10 @@ HARNESS = WORKSPACE / "scripts" / "harness"
 PR_REVIEW = WORKSPACE / ".claude" / "skills" / "pr-review"
 sys.path.insert(0, str(FACTORY / "lib"))
 import product as P  # noqa: E402
+import api_contract as AC  # noqa: E402
 import review_page as RP  # noqa: E402
 import review_threads as RT  # noqa: E402
+import pr_shots as PS  # noqa: E402
 import kinds as K  # noqa: E402
 import rule_layers as R  # noqa: E402
 import costs as C  # noqa: E402
@@ -140,6 +162,12 @@ JOB_TRANSITIONS = {
     "human-review": {"building", "done", "needs-human"},  # building は答えで作り直すときだけ（人の指摘は feedback）
     "needs-human": {"building", "integrating"},  # human-review へは job resolve（approver の ESCALATE を人が決めたとき）。
     # integrating は、タスクがすべて done のまま統合をやり直すとき（統合の失敗がタスクではなく factory・環境の側にあったとき）
+}
+# 軽い道は統合と承認を通らない。integrating が動かせるのは、条件から外れて今の道に戻すときだけ（transitions）
+LIGHT_TRANSITIONS = {
+    "building": {"reviewing", "human-review", "needs-human"},
+    "reviewing": {"human-review", "building", "needs-human"},
+    "needs-human": {"building", "reviewing", "human-review"},
 }
 TASK_TRANSITIONS = {
     "queued": {"build"},
@@ -344,6 +372,10 @@ def validate_tasks(prod, work, tasks, ac_required=True):
     for plan in sorted({t["plan"] for t in tasks.values() if prod.role(t["repo"]) == "fe"}):
         if section((work / plan).read_text(), "API 契約") is None:
             errors.append(f"{plan}: FE タスクの plan に「## API 契約」が無い（FE は BE を待たずにこれで作る）")
+    if prod.api_contract:
+        for plan in sorted({t["plan"] for t in tasks.values()}):
+            errors += [f"{plan}: {p}（決まり: {prod.api_contract['source']}）"
+                       for p in AC.check_plan((work / plan).read_text(), prod.api_contract)]
     # リポごとに、根の起点（origin/...）は 1 つ（統合ブランチをそこから作る）
     roots = {}
     for tid, t in tasks.items():
@@ -414,7 +446,151 @@ def kind_of(job):
 
 
 def profile(job):
-    return kind_profile(kind_of(job), product_of(job))
+    return K.of_job(job, product_of(job))
+
+
+# ---- 軽い道（task-kinds.md「軽い道」） --------------------------------------------
+
+HEAVY_SURFACES = ("money", "auth", "pii")
+
+
+def read_lane(plans):
+    """plan の「## 道」（standard / light）。(道, 誤り)。節が無ければ standard。"""
+    found = {}
+    for plan in plans:
+        body = section(plan.read_text(), "道")
+        if body is not None:
+            m = re.search(r"\b(\w+)\b", re.sub(r"<!--.*?-->", " ", body, flags=re.S))
+            found[plan.name] = m.group(1).lower() if m else ""
+    bad = [f"{n}: 「## 道」は {' / '.join(K.LANES)} のどれか: {v!r}" for n, v in found.items() if v not in K.LANES]
+    if not bad and len(set(found.values())) > 1:
+        bad = [f"plan の「## 道」が食い違う（{', '.join(f'{n} {v}' for n, v in sorted(found.items()))}）"]
+    return ("standard" if bad or not found else next(iter(found.values()))), bad
+
+
+def light_problems(prod, risk, surfaces, tasks):
+    """軽い道を使えない理由。空なら使える。"""
+    out = []
+    heavy = [s for s in surfaces if s in HEAVY_SURFACES]
+    if heavy:
+        out.append(f"影響面に {', '.join(heavy)} がある")
+    if risk != "low":
+        out.append(f"リスクが low ではない（{risk}）")
+    if len(tasks) != 1:
+        out.append(f"タスクが 1 つではない（{len(tasks)} 件）")
+    for repo in sorted({t["repo"] for t in tasks.values()}):
+        if not (prod.flag(repo, "light_lane") and prod.repos[repo].get("ci_checks")):
+            out.append(f"パック {prod.name} が {repo} を軽い道に使えると宣言していない（repos.{repo} の light_lane と ci_checks）")
+    return out
+
+
+def is_light(job):
+    return job.get("lane") == "light"
+
+
+def flagged_surfaces(job):
+    """コードのレビュアーが、差分が触れていると書いた money・auth・pii（review-code.md の `SURFACES:` の行）。
+    レビューの round を進めたあとは、reviewing を出るときに控えた値を見る。"""
+    if job.get("lane_flagged"):
+        return job["lane_flagged"]
+    path = review_dir(job) / "review-code.md"
+    m = re.search(r"^SURFACES:(.*)$", path.read_text(), re.M) if path.exists() else None
+    return [s for s in HEAVY_SURFACES if m and re.search(rf"\b{s}\b", m.group(1), re.I)]
+
+
+def absorb_flagged(job):
+    """今の道のレビュー中に、コードのレビュアーが plan の影響面に無い money・auth・pii を挙げていたら、影響面と、
+    それを見るレビュアーを足す。同じ round で走らせるので、plan の書き忘れでも専任のレビューを通らずに先へ進まない。
+    load が呼ぶ（job を変えるだけ）。すでにいるレビュアーは、挙がった影響面がモデルを決めるもの（money の code）だけモデルを変える。
+    この round で書き終えたレビューはそのままで、次の round から新しいモデルになる。"""
+    if job["stage"] != "reviewing" or is_light(job):
+        return
+    new = [s for s in flagged_surfaces(job) if s not in job.get("surfaces", [])]
+    if not new:
+        return
+    job["surfaces"] = sorted({*job.get("surfaces", []), *new})
+    wanted = route(job.get("risk") or CONFIG["default_risk"], job["surfaces"], profile(job))
+    added = {r: m for r, m in wanted.items() if r not in job["reviewers"]}
+    decided = {r for s in new for r in CONFIG["surface_reviewers"].get(s, {})}
+    job["reviewers"].update({r: m for r, m in wanted.items() if r in added or r in decided})
+    if "adversarial" in added:
+        job["attackers"] = default_attackers(added)
+    log(job, f"コードのレビュアーが、差分が {', '.join(new)} に触れているとした（plan の影響面に無い）。"
+             f"足したレビュアー: {', '.join(added) or 'なし'}")
+
+
+def lane_plans(job):
+    spec = job_dir(job["id"]) / f"spec-v{job['spec_version']}"
+    return [spec / name for name in sorted({t["plan"] for t in job["tasks"].values()})]
+
+
+def lane_breaks(job):
+    """軽い道の job が、今の spec とレビューの結果で条件から外れた理由。外れていない・軽い道ではないなら空。"""
+    if not is_light(job):
+        return []
+    plans = lane_plans(job)
+    surfaces, unknown, missing = read_surfaces(plans)
+    out = light_problems(product_of(job), read_risk(plans), surfaces, job["tasks"])
+    if unknown or missing:
+        out.append("plan の「## 影響面」を読めない")
+    if read_lane(plans)[0] != "light":
+        out.append("plan の「## 道」が light ではない")
+    flagged = flagged_surfaces(job)
+    if flagged:
+        out.append(f"レビュアーが、差分が {', '.join(flagged)} に触れているとした")
+    return out
+
+
+def leave_light(job):
+    """条件から外れた軽い道の job を、今の道に戻す（job を変えるだけ。保存は呼び出し元）。戻したら理由の文、戻さなければ空。
+    レビュアーの顔ぶれとモデルが変わるので、前のレビューの PASS は引き継がない。"""
+    why = lane_breaks(job)
+    if not why:
+        return ""
+    plans = lane_plans(job)
+    job["risk"] = read_risk(plans)
+    job["surfaces"] = sorted({*read_surfaces(plans)[0], *flagged_surfaces(job)})
+    job["lane"] = "standard"
+    job["lane_left"] = {"at": now(), "why": why}
+    job["reviewers"] = route(job["risk"], job["surfaces"], profile(job))
+    job["attackers"] = default_attackers(job["reviewers"])
+    for key in ("light_review", "review_carried", "lane_flagged"):
+        job.pop(key, None)
+    (job.get("verified") or {}).pop("review", None)
+    return f"軽い道から今の道に戻した: {'、'.join(why)}。レビュー {', '.join(job['reviewers'])}"
+
+
+def light_reviewed(job):
+    """軽い道の 1 回のレビューが済んでいるか（そのあと spec の版が変わったら、もう一度レビューする）。"""
+    return (job.get("light_review") or {}).get("spec") == job["spec_version"]
+
+
+def after_building(job):
+    """タスクがすべて done の job の次の工程。"""
+    if not is_light(job) or lane_breaks(job):
+        return "integrating"
+    return "human-review" if light_reviewed(job) else "reviewing"
+
+
+def transitions(job):
+    """今の工程から動かせる先。"""
+    stage = job["stage"]
+    out = set((LIGHT_TRANSITIONS if is_light(job) else {}).get(stage) or JOB_TRANSITIONS.get(stage, set()))
+    if is_light(job) and stage in ("building", "reviewing", "needs-human") and lane_breaks(job):
+        out.add("integrating")
+    return out
+
+
+def low_confidence_only(job, text):
+    """コードのレビューの指摘が、どれも作り直す確度（プロファイルの fix_confidence）に届かないか。確度の無い指摘は届くとみなす。"""
+    least = profile(job)["fix_confidence"]
+    items = re.split(r"^\s*(?:\d+\.|[-*])\s+", section(text, "Findings") or "", flags=re.M)[1:]
+    marks = [[int(n) for n in re.findall(r"確度\s*[:：]?\s*(\d)", item)] for item in items]
+    return bool(least and marks) and all(m and max(m) < least for m in marks)
+
+
+def default_attackers(reviewers):
+    return list(CONFIG.get("adversarial", {}).get("attackers", [])) if "adversarial" in reviewers else []
 
 
 def builder_model(job, tid=None):
@@ -490,16 +666,20 @@ def carry_reviews(job):
     done = (job.get("verified") or {}).get("review") or {}
     by = {r: done[r]["round"] for r in job["reviewers"] if r in done and unchanged(job, done[r], fe_only=(r == "ux"))}
     job["review_carried"] = {"round": job["review_round"], "by": by}
+    job["review_spec"] = {"round": job["review_round"], "spec": job["spec_version"]}
     return by
 
 
 def remember_reviews(job):
-    """レビューの round を出るとき、この round で PASS したレビュアーの範囲を残す（引き継いだものは前の記録のまま）。"""
+    """レビューの round を出るとき、この round で PASS したレビュアーの範囲を残す（引き継いだものは前の記録のまま）。
+    spec の版は、レビューに入ったときのもの（レビュー中に答えが来ると、出るときには読んでいない版に上がっている）。"""
     carried = carried_reviewers(job)
+    entered = job.get("review_spec") or {}
+    spec = entered["spec"] if entered.get("round") == job["review_round"] else job["spec_version"]
     rec = job.setdefault("verified", {}).setdefault("review", {})
     for r in job["reviewers"]:
         if r not in carried and first_line(review_dir(job) / f"review-{r}.md") == "VERDICT: PASS":
-            rec[r] = snapshot(job, fe_only=(r == "ux"), round=job["review_round"])
+            rec[r] = {**snapshot(job, fe_only=(r == "ux"), round=job["review_round"]), "spec": spec}
 
 
 def carried_reviewers(job):
@@ -571,7 +751,7 @@ def depends_on(tasks, tid, target):
 
 
 def kind_errors(prod, kind, plans, tasks):
-    """種別ごとの設計ゲート。(誤り, job に残す追加の項目)。"""
+    """種別ごとの設計ゲート。(誤り, job に残す追加の項目)。軽い道でも同じに確かめる（途中で今の道に戻ると、省いた検証が要る）。"""
     prof = kind_profile(kind, prod)
     errors, extra = [], {}
     for name in prof["required_sections"]:
@@ -793,7 +973,9 @@ def load(job_id, verify=True):
         _locks[job_id] = f
     if verify:
         check_job_hash(job_id)
-    return json.loads(path.read_text())
+    job = json.loads(path.read_text())
+    absorb_flagged(job)
+    return job
 
 
 def write_atomic(path, text):
@@ -859,7 +1041,36 @@ def attack_file(job, angle):
     return review_dir(job) / "adversarial" / f"{angle}.md"
 
 
-# ---- create 00000000-0000-4000-8000-000000000001---------------------------
+def attack_test_db(t, angle):
+    """敵役のテスト DB。切り口ごとに分け、並列のほかの敵役とぶつからないようにする。"""
+    return t["test_db"] + "_atk_" + angle if t.get("test_db") else None
+
+
+def prepare_attack_test_db(job, t, angle):
+    """敵役のテスト DB を、タスクの worktree の今のスキーマで作り直す。前の round の DB は builder の作り直しで古いことがあるので消してから作る。
+    DB が用意できなくても敵役は読むだけのレビューができるので止めない。用意できたかを job に残し、brief がそれを伝える。"""
+    name = attack_test_db(t, angle)
+    script = product_of(job).adapter("testdb")
+    if not name or not script or SKIP_TESTDB:
+        return None
+    dropped = run(["sh", script, "--drop", name], check=False)
+    made = run(["sh", script, name, str(t["worktree"])], check=False) if dropped.returncode == 0 else dropped
+    return None if made.returncode == 0 else (made.stderr or made.stdout).strip() or "testdb アダプタが失敗した"
+
+
+def attack_db_line(job, tid, t, angle):
+    name = attack_test_db(t, angle)
+    if not name:
+        return "なし"
+    err = job.get("attack_test_db_failed", {}).get(f"{tid}:{angle}")
+    if err:
+        return f"なし（{name} の用意に失敗した: {err}。DB を使う再現はあきらめ、読んで示せる失敗だけを書く）"
+    if not product_of(job).adapter("testdb") or SKIP_TESTDB:
+        return f"{name}（factory は用意していない。無ければマイグレーションから作られる）"
+    return f"{name}（用意済み。--keepdb で使う）"
+
+
+# ---- create ---------------------------------------------------------------
 
 
 def check_rules(prod):
@@ -1057,6 +1268,8 @@ def cmd_create(job_id, practice=False, product=None):
     accept_be = None
     kind, kind_bad = read_kind(plans)
     errors += kind_bad
+    lane, lane_bad = read_lane(plans)
+    errors += lane_bad
     if tasks:
         errors += validate_tasks(prod, work, tasks, kind_profile(kind, prod)["ac_required"])
         errors += [p for p in (prod.remote_problem(r) for r in sorted({t["repo"] for t in tasks.values() if t["repo"] in prod.repos})) if p]
@@ -1091,6 +1304,12 @@ def cmd_create(job_id, practice=False, product=None):
     if not kind_bad:
         more, kind_extra = kind_errors(prod, kind, plans, tasks)
         errors += more
+    risk = read_risk(task_plans)
+    if lane == "light" and tasks:
+        why = light_problems(prod, risk, surfaces, {t: v for t, v in tasks.items() if v["repo"] in prod.repos})
+        if why:
+            errors.append(f"軽い道（「## 道」の light）は使えない: {'、'.join(why)}。"
+                          "今の道で作る（「## 道」を消すか standard にする。種別は変えなくてよい）")
     requirement = None if practice else read_requirement(job_id)
     if not practice:
         errors += requirement_errors(prod, job_id, requirement)
@@ -1098,14 +1317,13 @@ def cmd_create(job_id, practice=False, product=None):
     if errors:
         refuse("設計ゲートを通らない:\n" + "\n".join(f"- {e}" for e in errors))
 
-    risk = read_risk(task_plans)
     jd = job_dir(job_id)
     if (jd / "spec-v1").exists():
         shutil.rmtree(jd / "spec-v1")  # 前回の create が途中で落ちた残り（job.json はまだ無い）
     (jd / "spec-v1").mkdir(parents=True)
     for plan in plans:
         shutil.copy2(plan, jd / "spec-v1" / plan.name)
-    reviewers = route(risk, surfaces, kind_profile(kind, prod))
+    reviewers = route(risk, surfaces, kind_profile(kind, prod, lane))
     job = {
         "id": job_id,
         "product": prod.name,
@@ -1115,11 +1333,12 @@ def cmd_create(job_id, practice=False, product=None):
         "stage": "building",
         "spec_version": 1,
         "kind": kind,
+        "lane": lane,
         **kind_extra,  # bugfix: repro_on_screen（再現手順を画面で流すか）・e2e（回帰の E2E のシナリオ）
         "risk": risk,
         "surfaces": surfaces,
         "reviewers": reviewers,
-        "attackers": list(CONFIG.get("adversarial", {}).get("attackers", [])) if "adversarial" in reviewers else [],
+        "attackers": default_attackers(reviewers),
         "review_round": 1,
         "review_used": 0,
         "tasks": {
@@ -1137,15 +1356,16 @@ def cmd_create(job_id, practice=False, product=None):
         "ended": None,
         "practice": practice,  # 練習の job: push・PR の作成をしない（human-review は pr-body.md を見る）
     }
-    log(job, f"create: 種別 {kind} / タスク {', '.join(tasks)} / リスク {risk} / 影響面 {', '.join(surfaces) or 'なし'} / "
+    light = " / 軽い道" if lane == "light" else ""
+    log(job, f"create: 種別 {kind}{light} / タスク {', '.join(tasks)} / リスク {risk} / 影響面 {', '.join(surfaces) or 'なし'} / "
              f"レビュー {', '.join(f'{r} {m}' for r, m in job['reviewers'].items())}"
              + "".join(f" / {tid} は未マージの PR {'・'.join('#' + str(bp['number']) for bp in t['base_prs'])}（{t['base_text']}）の上"
                        for tid, t in tasks.items() if t.get("base_prs"))
              + (f" / 受け入れテストの BE {accept_be['repo']} {accept_be['base']}" if accept_be else "")
-             + (f" / 回帰の E2E {', '.join(job['e2e']) or 'なし'}" if "e2e" in job else ""))
+             + (f" / 回帰の E2E {', '.join(job['e2e']) or 'なし'}" if "e2e" in job and lane != "light" else ""))
     (jd / ".lock").touch()
     save(job)
-    print(f"{job_id}: 作成（種別 {kind}、タスク {len(tasks)} 件: {', '.join(tasks)}。リスク {risk}、影響面 {', '.join(surfaces) or 'なし'}、"
+    print(f"{job_id}: 作成（種別 {kind}{light}、タスク {len(tasks)} 件: {', '.join(tasks)}。リスク {risk}、影響面 {', '.join(surfaces) or 'なし'}、"
           f"レビュー {', '.join(job['reviewers'])}）")
     hint = ticket_hint(job)
     if hint:
@@ -1260,6 +1480,9 @@ def cmd_repair_hash(job_id):
     print(f"{job_id}: job.json.sha256 を更新した。理由は history に残した")
 
 
+ANSWER_HEADINGS = ("仮決定", "答えへの対応")  # build.md で、届いた答え（A-n）の反映を書く節
+
+
 def cmd_task(job_id, tid, stage, reason=None):
     job = load(job_id)
     if job["stage"] != "building":
@@ -1301,12 +1524,21 @@ def cmd_task(job_id, tid, stage, reason=None):
         note = "答え " + ", ".join(t["pending"])
 
     elif stage == "gate":
-        if t.get("pending"):
-            refuse(f"{tid}: まだ見ていない答えがある: {', '.join(t['pending'])}。"
+        unseen = [a for a in t.get("pending", []) if a not in t.get("answers_seen", [])]
+        if unseen:
+            refuse(f"{tid}: まだ見ていない答えがある: {', '.join(unseen)}。"
                    f"`factory/bin/job inbox {job_id} {tid}` の出力を builder に渡して直させる")
         status = first_line(task_dir(job, tid) / "build.md")
         if status != "STATUS: READY":
             refuse(f"{tid}: build.md の 1 行目が STATUS: READY ではない（{status}）")
+        build_text = (task_dir(job, tid) / "build.md").read_text()
+        reflected = "".join(section(build_text, h) or "" for h in ANSWER_HEADINGS)
+        for aid in t.get("pending", []):
+            if not re.search(rf"\b{re.escape(aid)}\b(?!\d)", reflected):
+                refuse(f"{tid}: 答え {aid} の反映が build.md に無い。答えを実装して、build.md の"
+                       f"「## {ANSWER_HEADINGS[0]}」か「## {ANSWER_HEADINGS[1]}」に {aid} を挙げて、何をどう直したかを書く"
+                       f"（答えの本文は job の answers/{aid}.md）")
+        t["pending"] = []
         if not worktree_clean(t):
             refuse(f"{tid}: worktree に未コミットの変更がある（コミットしてから READY にする）")
         branch = run(["git", "-C", t["worktree"], "branch", "--show-current"]).stdout.strip()
@@ -1371,7 +1603,8 @@ def accepts(job):
     mode = profile(job)["accept"]
     if mode == "none" or (mode == "repro" and not job.get("repro_on_screen")):
         return False
-    return has_fe(job) and product_of(job).adapter("env") is not None
+    prod = product_of(job)
+    return has_fe(job) and prod.adapter("env") is not None and prod.accept_enabled
 
 
 def regresses(job):
@@ -1390,9 +1623,23 @@ def destroy_env(job, branch):
         run(["sh", script, "destroy", branch], check=False)
 
 
+def destroy_envs(job):
+    """統合ブランチの画面と、PR のスクリーンショット用に起動した変更の前の画面を片付ける。"""
+    if job.get("integration"):
+        destroy_env(job, job["integration"]["branch"])
+    if job.get("before_repos"):
+        destroy_env(job, before_branch(job))
+    job["env"] = job["env_before"] = None
+
+
 def uses_screen(job):
     """accepting（画面を起動する工程）に入る job か。"""
-    return accepts(job) or regresses(job)
+    return accepts(job) or regresses(job) or shoots(job)
+
+
+def needs_screen(job):
+    """今の統合のあとに accepting を通すか（前の受け入れテストと撮影を引き継げるなら通さない）。"""
+    return (accepts(job) or regresses(job)) and not accept_carried(job) or shoots(job) and not shots_settled(job)
 
 
 def root_base(job, repo):
@@ -1448,6 +1695,9 @@ def prepare_integration(job):
                           if any(prod.flag(r, "test_db") for r in worktrees) else None}
     db_repos = [r for r in worktrees if prod.flag(r, "test_db")]
     testdb(job, job["integration"]["test_db"], worktrees[db_repos[0]] if db_repos else None)
+    job["shot_tasks"], job["shot_by_hand"] = find_shot_tasks(job)
+    if not job["shot_tasks"]:
+        job.pop("pr_shots", None)
     prepare_accept_be(job, branch)
     prepare_e2e_repos(job, branch)
 
@@ -1458,7 +1708,7 @@ def prepare_e2e_repos(job, branch):
     extra = {}
     if regresses(job):
         prod = product_of(job)
-        have = set(job_repos(job)) | ({job["accept_be"]["repo"]} if job.get("accept_be") and accepts(job) else set())
+        have = set(job_repos(job)) | ({job["accept_be"]["repo"]} if job.get("accept_be") and (accepts(job) or shoots(job)) else set())
         for repo, base in sorted(prod.e2e_repos.items()):
             if repo not in have:
                 extra[repo] = {"repo": repo, "base": base, "worktree": cut_from_base(job, repo, base, branch, "回帰の E2E")}
@@ -1484,7 +1734,7 @@ def prepare_accept_be(job, branch):
     """FE だけの job: 受け入れテストの画面の BE を、統合ブランチと同じ名前で、指定の起点から切る（env アダプタが
     ブランチ名で FE と同じスロットに起動する）。タスクのコミットは載せない。round ごとに起点の最新へ進める。"""
     be = job.get("accept_be")
-    if not be or not accepts(job):
+    if not be or not (accepts(job) or shoots(job)):
         return
     path = product_of(job).repo_path(be["repo"])
     run(["git", "-C", path, "fetch", "origin", be["base"].split("/", 1)[1]])
@@ -1513,12 +1763,15 @@ def viewpoints_path(job, plan):
 
 
 def regression_running(job):
-    """gate --regression が流している最中か（running の印の pid が生きている）。"""
-    mark = accept_dir(job) / "regression.running"
+    """gate --regression が流している最中か（gate が置く running.json の pid が生きている）。"""
+    mark = accept_dir(job) / "running.json"
     try:
-        os.kill(int(mark.read_text().split()[0]), 0)
+        d = json.loads(mark.read_text())
+        if d.get("kind") != "regression":
+            return False
+        os.kill(int(d["pid"]), 0)
         return True
-    except (OSError, ValueError, IndexError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
 
@@ -1625,7 +1878,18 @@ def cmd_started(job_id, kind, again=False):
         # 基準は round で 1 枚。並列に動くほかのエージェントの一時ファイルや、--again で変更を基準に取り込まないように
         job["worktree_baseline"] = {"round": job["review_round"], "tasks": worktree_snapshot(job)}
     if kind.startswith("attack-"):
-        attack_file(job, kind[len("attack-"):]).parent.mkdir(parents=True, exist_ok=True)
+        angle = kind[len("attack-"):]
+        attack_file(job, angle).parent.mkdir(parents=True, exist_ok=True)
+        # マイグレーションを最初から流すと 10 分かかる。タスクの worktree のスキーマで template から複製する（数秒）
+        failed = job.setdefault("attack_test_db_failed", {})
+        for tid, t in job["tasks"].items():
+            err = prepare_attack_test_db(job, t, angle)
+            key = f"{tid}:{angle}"
+            if err:
+                failed[key] = err
+                print(f"{tid}: 敵役 {angle} のテスト DB を用意できなかった（敵役は DB なしで続ける）: {err}", file=sys.stderr)
+            else:
+                failed.pop(key, None)
     save(job)
     print(f"{key}: 記録した")
 
@@ -1675,10 +1939,10 @@ def cmd_env(job_id, action):
             env_finish_up(job, job_id, branch, account, env)
         except Refused:
             run(["sh", env, "down", branch], check=False)  # 起動した画面を残さない
-            login = accept_dir(job) / "login-url.txt"
-            if login.exists():
-                login.unlink()
+            drop_login(accept_dir(job) / "login-url.txt")
             raise
+    elif action == "before":
+        env_before_up(job)
     elif action == "down":
         if not job.get("env"):
             refuse("起動していない")
@@ -1686,52 +1950,76 @@ def cmd_env(job_id, action):
         save(job)
         print(f"{job_id}: 画面を止めた")
     else:
-        refuse("env は up か down")
+        refuse("env は up か down か before")
+
+
+def drop_login(url_file):
+    """ログイン URL と、scripts/e2e/lib.mjs が隣に残すログインした状態を消す。"""
+    for p in (url_file, url_file.with_name(f".{url_file.name}.state.json")):
+        p.unlink(missing_ok=True)
 
 
 def env_down(job):
     run(["sh", product_of(job).adapter("env"), "down", job["env"]["branch"]])
-    login = job["env"].get("login_url_file")
-    if login and Path(login).exists():
-        Path(login).unlink()  # ログイン URL を残さない
+    if job["env"].get("login_url_file"):
+        drop_login(Path(job["env"]["login_url_file"]))
     job["env"] = None
+    if job.get("env_before"):
+        destroy_env(job, job["env_before"]["branch"])  # 撮るためだけの画面なので、DB とスロットも空ける
+        Path(job["env_before"].get("login_url_file") or shots_dir(job) / "login-url-before.txt").unlink(missing_ok=True)
+        job["env_before"] = None
     log(job, "env down")
 
 
-def env_finish_up(job, job_id, branch, account, env):
-    """env アダプタで起動し、出力（`slot=<n>`・`<リポ>=<URL>`）から URL を読む。ログインの要るリポはログイン URL を用意する。"""
-    prod = product_of(job)
-    repos = job_repos(job)
-    be = (job.get("integration") or {}).get("accept_be")
-    if be:
-        repos = sorted(set(repos) | {be["repo"]})
-    e2e_extra = (job.get("integration") or {}).get("e2e_repos") or {}
-    repos = sorted(set(repos) | set(e2e_extra))
+def env_repos(job):
+    """画面に起動するリポ（タスクのリポのうちアプリのもの・受け入れテストの BE・回帰の E2E に足したリポ）。"""
+    integ, prod = job.get("integration") or {}, product_of(job)
+    be = integ.get("accept_be")
+    return sorted({r for r in job_repos(job) if prod.role(r) != "infra"} | ({be["repo"]} if be else set()) | set(integ.get("e2e_repos") or {}))
+
+
+def env_start(job, branch, account, env, login_file):
+    """env アダプタで起動し、出力（`slot=<n>`・`<リポ>=<URL>`）から URL を読む。ログインの要るリポはログイン URL を login_file に書く。"""
+    repos = env_repos(job)
     res = run(["sh", env, "up", branch, *repos], check=False)
     if res.returncode != 0:
         tail = "\n".join(res.stderr.strip().splitlines()[-20:])
         refuse(f"env アダプタの up が失敗（exit {res.returncode}）。最後の 20 行:\n{tail}")
-    out = res.stdout
-    info = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    info = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
     slot = info.pop("slot", None)
     urls = {r: info[r] for r in repos if r in info}
     missing = [r for r in repos if r not in urls]
     if missing:
         refuse(f"env アダプタが URL を返さなかった: {', '.join(missing)}")
+    login_file.parent.mkdir(parents=True, exist_ok=True)
+    logged_in = issue_login(job, branch, account, urls, login_file)
+    return {"branch": branch, "slot": int(slot) if slot and slot.isdigit() else slot, "urls": urls,
+            "login_url_file": str(login_file) if logged_in else None}
+
+
+def issue_login(job, branch, account, urls, login_file):
+    """ログインの要るリポがあれば、ログイン URL を login_file に書く。書いたか。"""
+    prod = product_of(job)
+    login_repo = next((r for r in urls if prod.flag(r, "login")), None)
+    if not login_repo:
+        return False
+    script = prod.adapter("login")
+    if script is None:
+        refuse(f"{prod.name} のパックに login アダプタが無い（{login_repo} はログインが要る）")
+    run(["sh", script, branch, account, urls[login_repo], str(login_file)])
+    return True
+
+
+def env_finish_up(job, job_id, branch, account, env):
+    prod = product_of(job)
+    be = (job.get("integration") or {}).get("accept_be")
     d = accept_dir(job)
     d.mkdir(parents=True, exist_ok=True)
-    login_file = d / "login-url.txt"
-    login_repo = next((r for r in repos if prod.flag(r, "login")), None)
-    if login_repo:
-        script = prod.adapter("login")
-        if script is None:
-            refuse(f"{prod.name} のパックに login アダプタが無い（{login_repo} はログインが要る）")
-        run(["sh", script, branch, account, urls[login_repo], str(login_file)])
-    job["env"] = {"branch": branch, "slot": int(slot) if slot and slot.isdigit() else slot, "urls": urls,
-                  "login_url_file": str(login_file) if login_repo else None}
+    job["env"] = env_start(job, branch, account, env, d / "login-url.txt")
+    slot, urls, login_file = (job["env"][k] for k in ("slot", "urls", "login_url_file"))
     feature_map = prod.dir / "acceptance" / "features" / "README.md"
     write_atomic(d / "env.md", "# 受け入れテストの画面\n\n" + "\n".join(f"- {k}: {v}" for k, v in urls.items())
-                 + (f"\n- ログイン URL のファイル: {login_file}（中身は書き写さない）" if login_repo else "")
+                 + (f"\n- ログイン URL のファイル: {login_file}（中身は書き写さない）" if login_file else "")
                  + (f"\n- 機能マップ: {feature_map}（画面への行き方・操作・注意。合否の基準は plan と受け入れ観点）"
                     if feature_map.exists() else "")
                  + f"\n- ログインするアカウント: {account or '—'}\n- BE のブランチ: {branch}"
@@ -1739,6 +2027,254 @@ def env_finish_up(job, job_id, branch, account, env):
     log(job, f"env up（スロット {slot}）" if slot else "env up")
     save(job)
     print(f"{job_id}: 画面を起動した（{', '.join(f'{k} {v}' for k, v in urls.items())}）。{d / 'env.md'}")
+
+
+# ---- PR に載せる前後のスクリーンショット（pr_shots） ----------------------------
+# 画面の見た目に関わるファイルを変えたタスクは、accepting の最後に、変更の前（起点）と後（統合ブランチ）の画面を並べて起動して撮り、
+# PR を出すときに表を本文に入れる（rules/pr-screenshots.md）。撮り終わるまで reviewing に進めない。
+
+
+def screen_changes(job, t):
+    """タスクが変えたファイルのうち、画面の見た目に関わるもの（パックの repos.<リポ>.screens）。"""
+    origin = t.get("start") or run(["git", "-C", t["worktree"], "merge-base", t["base"], "HEAD"]).stdout.strip()
+    out = run(["git", "-C", t["worktree"], "-c", "core.quotepath=false", "diff", "--name-only", f"{origin}...HEAD"]).stdout
+    return product_of(job).screen_files(t["repo"], out.splitlines())
+
+
+def find_shot_tasks(job):
+    """画面を変えたタスクを (factory が撮るもの, 人が撮るもの) に分ける。人が撮るのは、パックに画面を起動する手段が無いリポ。"""
+    prod = product_of(job)
+    if not profile(job)["screenshots"]:
+        return [], []
+    changed = [tid for tid in topo_order(job) if screen_changes(job, job["tasks"][tid])]
+    auto = [tid for tid in changed if prod.can_shoot(job["tasks"][tid]["repo"])]
+    # 起動できないリポが混ざると env アダプタが全体を起動できないので、job ごと人に回す
+    if any(not prod.can_shoot(r) for r in job_repos(job) if prod.screen_globs(r)):
+        auto = []
+    return auto, [tid for tid in changed if tid not in auto]
+
+
+def shoots(job):
+    """前後のスクリーンショットを撮る job か（統合のときに、タスクの差分から決まる）。"""
+    return bool(job.get("shot_tasks"))
+
+
+def shots_dir(job):
+    return job_dir(job["id"]) / "shots" / f"round-{job.get('shots_round', 0)}"
+
+
+def shot_rounds(job):
+    return {tid: job["tasks"][tid]["round"] for tid in job.get("shot_tasks") or []}
+
+
+def shots_skipped(job):
+    """人が、撮らずに進めると決めたか（作り直すと効かなくなる）。"""
+    return bool(job.get("shots_skip")) and job["shots_skip"]["rounds"] == shot_rounds(job)
+
+
+def shots_settled(job):
+    """撮影が済んでいるか（撮ったあと画面のタスクを作り直していない・人が撮らずに進めると決めた）。"""
+    done = (job.get("verified") or {}).get("shots")
+    return shots_skipped(job) or bool(done) and done["rounds"] == shot_rounds(job)
+
+
+def shots_status(job):
+    return PS.status(shots_dir(job), job["shot_tasks"])
+
+
+def settle_shots(job):
+    """撮ったものを確かめて、PR に載せるものとして記録する。足りなければ拒否する。"""
+    if shots_skipped(job):
+        job.pop("pr_shots", None)
+        return
+    if not shoots(job) or shots_settled(job):
+        return
+    state, why = shots_status(job)
+    if state != "ok":
+        refuse("PR に載せる前後のスクリーンショットが揃っていない（"
+               + {"missing": "まだ撮っていない", "blocked": "撮れない", "invalid": "直すところがある"}[state] + "）"
+               + "".join(f"\n- {w}" for w in why))
+    job.setdefault("verified", {})["shots"] = {"rounds": shot_rounds(job), "round": job["shots_round"]}
+    job["pr_shots"] = str(shots_dir(job).relative_to(job_dir(job["id"])))
+
+
+def before_branch(job):
+    """変更の前の画面のブランチ。後ろに付けて分けると、長い名前の開発 DB（63 字で切れる）が統合ブランチと同じになりうるので、頭で分ける。"""
+    return f"factory/before-{ticket_of(job)}-{job['slug']}"
+
+
+def prepare_before(job):
+    """画面に起動するリポごとに、統合ブランチが分かれた起点（変更の前）の worktree を用意する。"""
+    integ, branch, prod = job["integration"], before_branch(job), product_of(job)
+    extra = {**(integ.get("e2e_repos") or {}), **({integ["accept_be"]["repo"]: integ["accept_be"]} if integ.get("accept_be") else {})}
+    job["before_repos"] = sorted(set(job.get("before_repos") or []) | set(env_repos(job)))
+    save(job)  # 途中で落ちても cleanup が片付けられるように
+    for repo in env_repos(job):
+        path = prod.repo_path(repo)
+        if repo in integ["worktrees"]:
+            at = run(["git", "-C", integ["worktrees"][repo], "merge-base", "HEAD", integ["bases"][repo]]).stdout.strip()
+        else:  # タスクの無いリポは前も後も同じ
+            at = run(["git", "-C", extra[repo]["worktree"], "rev-parse", "HEAD"]).stdout.strip()
+        wt = find_worktree(path, branch)
+        if wt is None:
+            if branch_exists(path, branch):
+                run(["git", "-C", path, "branch", "-f", branch, at])
+            run(["git", "-C", path, "wt", branch] + ([] if branch_exists(path, branch) else [at]))
+            wt = find_worktree(path, branch)
+            if wt is None:
+                refuse(f"{repo}: 変更の前の worktree を作れなかった（{branch}）")
+        else:
+            reset_before(wt, at)
+        setup_worktree(job, repo, wt)
+
+
+def reset_before(wt, at="HEAD"):
+    """変更の前の worktree（撮るためだけのもの）を at の中身に戻す。"""
+    run(["git", "-C", wt, "reset", "--hard", at])
+    run(["git", "-C", wt, "clean", "-fd"])
+
+
+def env_before_up(job):
+    if job["stage"] != "accepting" or not job.get("env"):
+        refuse("変更の前の画面を起動するのは、accepting で統合ブランチの画面を起動したあと")
+    if not shoots(job):
+        refuse("前後のスクリーンショットを撮らない job（画面の見た目に関わるファイルを変えていない）")
+    if job.get("env_before"):
+        refuse("もう起動している")
+    prod = product_of(job)
+    env, branch, d, account = prod.adapter("env"), before_branch(job), shots_dir(job), prod.login_account
+    d.mkdir(parents=True, exist_ok=True)
+    prepare_before(job)
+    try:
+        before = env_start(job, branch, account, env, d / "login-url-before.txt")
+        if job["env"].get("login_url_file"):  # 受け入れテストのあいだに期限（1 時間）が切れるので、発行し直す
+            issue_login(job, job["env"]["branch"], account, job["env"]["urls"], Path(job["env"]["login_url_file"]))
+    except Refused:
+        destroy_env(job, branch)
+        (d / "login-url-before.txt").unlink(missing_ok=True)
+        raise
+    job["env_before"] = before
+    lines = ["# 前後の画面", ""]
+    for label, e in (("前", before), ("後", job["env"])):
+        lines += [f"## {label}", "", f"- ブランチ: {e['branch']}", *[f"- {k}: {v}" for k, v in e["urls"].items()]]
+        if e.get("login_url_file"):
+            lines.append(f"- ログイン URL のファイル: {e['login_url_file']}（中身は書き写さない）")
+        lines.append("")
+    write_atomic(d / "env.md", "\n".join(lines))
+    log(job, f"env before（スロット {before['slot']}）")
+    save(job)
+    print(f"{job['id']}: 変更の前の画面を起動した（{', '.join(f'{k} {v}' for k, v in before['urls'].items())}）。{d / 'env.md'}")
+
+
+def cmd_shots_start(job_id, again=False):
+    job = load(job_id)
+    if job["stage"] != "accepting" or not job.get("env_before"):
+        refuse("撮影を始めるのは、accepting で前後の画面を起動したあと（job env <job> up → before）")
+    started, key = job.setdefault("shots_started", {}), str(job["shots_round"])
+    if key in started and not again:
+        refuse(f"撮影 round {key} はもう始めてある（{started[key]}）。書かずに終わった・セッションが変わったときだけ --again")
+    started[key] = now()
+    log(job, f"shots-start round {key}")
+    save(job)
+    prod, jd, d = product_of(job), job_dir(job_id), shots_dir(job)
+    spec = jd / f"spec-v{job['spec_version']}"
+    lines = [f"Job: {job_id}. Job folder: {jd}/. Shots round: {key}. 書き先: {d}/.",
+             f"画面: {d / 'env.md'}（前と後の URL・ログイン URL のファイル）."]
+    for tid in job["shot_tasks"]:
+        t = job["tasks"][tid]
+        lines.append(f"Task: {tid}. Repo: {t['repo']}. Worktree: {t['worktree']}（読むだけ）. {review_base(t)}. Plan: {spec / t['plan']}. "
+                     f"画面に関わる変更: {', '.join(screen_changes(job, t))}.")
+    lines.append(f"Rule: {WORKSPACE / 'rules' / 'pr-screenshots.md'}（何を・どの幅で撮るか）.")
+    guide = prod.dir / "acceptance" / "shots.md"
+    if guide.is_file():
+        lines.append(f"Guide: {guide}（このプロダクトの画面の開き方・幅・データ）.")
+    feature_map = prod.dir / "acceptance" / "features" / "README.md"
+    if feature_map.is_file():
+        lines.append(f"機能マップ: {feature_map}（画面への行き方）.")
+    if accepts(job):
+        lines.append(f"受け入れテスト: {accept_dir(job)}/（画面の開き方・作ったデータの参考）.")
+    lines.append(f"Check: {FACTORY / 'bin' / 'job'} shots-check {job_id}")
+    print("\n".join(lines))
+
+
+def cmd_shots_check(job_id):
+    job = load(job_id)
+    if not shoots(job):
+        refuse("前後のスクリーンショットを撮らない job")
+    state, why = shots_status(job)
+    if state in ("missing", "invalid"):
+        refuse(f"{shots_dir(job) / PS.MANIFEST} " + ("がまだ無い" if state == "missing" else "に直すところがある:")
+               + "".join(f"\n- {w}" for w in why))
+    print("OK" if state == "ok" else f"BLOCKED: {why[0]}")
+
+
+def cmd_shots_skip(job_id, reason):
+    job = load(job_id)
+    if not shoots(job) or job["stage"] not in ("accepting", "needs-human"):
+        refuse(f"撮影を飛ばすのは、撮る job の accepting か、そこから止まった needs-human のときだけ（今は {job['stage']}）")
+    if not reason.strip():
+        refuse("飛ばす理由が空（stdin で渡す。PR の本文に載る）")
+    job["shots_skip"] = {"at": now(), "rounds": shot_rounds(job), "reason": " ".join(reason.split())}
+    log(job, f"shots-skip（{job['shots_skip']['reason']}）")
+    save(job)
+    print(f"{job_id}: 撮影を飛ばすと記録した。" + (f"続きは `factory/bin/job advance {job_id} integrating`" if job["stage"] == "needs-human"
+                                          else "続きは job next"))
+
+
+def pr_shots_entry(job, tid):
+    """PR に載せる撮影の記録 (記録, 画像のフォルダ)。無ければ (None, None)。"""
+    if tid not in (job.get("shot_tasks") or []) or not job.get("pr_shots"):
+        return None, None
+    d = job_dir(job["id"]) / job["pr_shots"]
+    return PS.load(d)["tasks"][tid], d
+
+
+def uploaded_shots(job, tid):
+    path = task_dir(job, tid) / "shots-uploaded.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def body_with_shots(job, tid, body):
+    """PR の本文に、前後の表（見た目が変わらないと分かった・撮れなかったなら、その理由）を入れる。"""
+    section_name = product_of(job).pr_spec(job["tasks"][tid]["repo"]).get("shots_section") or PS.DEFAULT_SECTION
+    entry, d = pr_shots_entry(job, tid)
+    if entry and "none" in entry:
+        return PS.insert(body, section_name, f"なし（{' '.join(entry['none'].split())}）", keep_text=True)
+    if entry:
+        return PS.insert(body, section_name, PS.table(entry, d, uploaded_shots(job, tid)))
+    t = job["tasks"][tid]
+    skipped = shots_skipped(job) and tid in job["shot_tasks"]
+    if not skipped and tid not in (job.get("shot_by_hand") or []):
+        return body
+    if t["pr"] and not dry(job):  # 人が PR に貼った画像を、本文の書き直しで消さない
+        current = run(["gh", "pr", "view", t["pr"], "--json", "body", "--jq", ".body"], cwd=t["worktree"]).stdout
+        by_hand = PS.image_lines(current, section_name, ignore=uploaded_shots(job, tid).values())
+        if by_hand:
+            return PS.insert(body, section_name, by_hand)
+    return PS.insert(body, section_name, f"前後のスクリーンショットは撮れなかった: {job['shots_skip']['reason']}") if skipped else body
+
+
+def edit_pr_body(job, tid, body):
+    """PR の本文を書き直す。まだ上げていない画像があれば一緒に上げ、上がった URL を残す（次からは上げ直さない）。"""
+    t = job["tasks"][tid]
+    entry, d = pr_shots_entry(job, tid)
+    uploaded = uploaded_shots(job, tid)
+    new = PS.pending(entry, d, uploaded) if entry else []
+    if not new:
+        run(["gh", "pr", "edit", t["pr"], "--body", body], cwd=t["worktree"])
+        return
+    res = run(["gh", "pr", "edit", t["pr"], "--body", body, *[a for n in new for a in ("--attach", f"./{n}")]], cwd=d, check=False)
+    current = run(["gh", "pr", "view", t["pr"], "--json", "body", "--jq", ".body"], cwd=d).stdout
+    uploaded.update(PS.harvest(entry, d, current, known=uploaded.values()))
+    write_atomic(task_dir(job, tid) / "shots-uploaded.json", json.dumps(uploaded, ensure_ascii=False, indent=2) + "\n")
+    write_atomic(task_dir(job, tid) / "pr-body.md", body_with_shots(job, tid, pr_body(task_dir(job, tid) / "pr.md")))  # 写しにも URL を入れる
+    left = PS.pending(entry, d, uploaded)
+    if left:
+        refuse(f"{tid}: {t['pr']} に画像を上げられなかった（{', '.join(left)}）。もう一度流すと残りだけを上げる"
+               f"（gh の --attach が要る。`gh --version`）: {(res.stderr or res.stdout).strip()[-400:]}")
+
+
+# ---- 受け入れテストの結果 ----------------------------------------------------
 
 
 def accept_ng_tasks(job):
@@ -1767,7 +2303,10 @@ def accept_ng_tasks(job):
 def review_verdicts(job):
     out = {}
     for r in job["reviewers"]:
-        out[r] = first_line(review_file(job, r))
+        path = review_file(job, r)
+        out[r] = first_line(path)
+        if r == "code" and out[r] == "VERDICT: CHANGES" and low_confidence_only(job, path.read_text()):
+            out[r] = "VERDICT: PASS"  # 確度の低い指摘は直さない（review-code.md に残り、人が PR のレビューで見る）
     return out
 
 
@@ -1806,6 +2345,12 @@ def approve_dir(job):
     return job_dir(job["id"]) / "approve" / f"round-{job['review_round']}"
 
 
+def waived_reviewers(job):
+    """この round で、人が CHANGES の指摘を見送ると決めた（job resolve）レビュアー。作り直すと round が上がり、効かなくなる。"""
+    w = job.get("review_waived") or {}
+    return set(w.get("reviewers", [])) if w.get("round") == job["review_round"] else set()
+
+
 def ready_for_approval(job, pending):
     # Claude hook の取りこぼしや、Codex の明示的な ask の未実行でも PR に進ませない。
     unregistered = sorted((job_dir(job["id"]) / "questions").glob("new-*.md"))
@@ -1816,7 +2361,7 @@ def ready_for_approval(job, pending):
     missing = [r for r, v in verdicts.items() if v is None]
     if missing:
         refuse(f"レビューが揃っていない: {', '.join(missing)}")
-    changes = [r for r, v in verdicts.items() if v != "VERDICT: PASS"]
+    changes = [r for r, v in verdicts.items() if v != "VERDICT: PASS" and r not in waived_reviewers(job)]
     if changes:
         refuse(f"PASS でないレビューがある: {', '.join(changes)}（building に戻す）")
     open_qs = open_questions(job)
@@ -1824,36 +2369,6 @@ def ready_for_approval(job, pending):
         refuse(f"答えの無い問いがある: {', '.join(open_qs)}（仮決定のまま PR にしない。設計セッションの答えを待つ）")
     if pending:
         refuse(f"答えで作り直すタスクがある: {', '.join(pending)}（building に戻す）")
-
-
-def factory_record(job, tid):
-    """PR の説明の末尾に足す、factory の記録（判定の 1 行目と問いの答えだけ。ローカルのパスは書かない）。"""
-    t = job["tasks"][tid]
-    lines = ["", "---", "", "## factory の記録", ""]
-    lines.append(f"- job: {job['id']}（種別 {kind_of(job)}、リスク {job['risk']}、影響面 {', '.join(job.get('surfaces', [])) or 'なし'}）")
-    lines.append(f"- task gate: {first_line(round_dir(job, tid) / 'checks.md')}（round {t['round']}）")
-    if job.get("integration_round"):
-        lines.append(f"- 統合: {first_line(integration_dir(job) / 'checks.md')}")
-    if job.get("accept_round"):
-        if accepts(job):
-            carried = " を引き継ぎ。FE のタスクに変更なし" if job.get("accept_carried_at") == job["review_round"] else ""
-            lines.append(f"- 受け入れテスト: {first_line(accept_dir(job) / 'result.md')}（round {job['accept_round']}{carried}）")
-        if regresses(job):
-            lines.append(f"- 回帰の E2E: {first_line(accept_dir(job) / 'regression.md')}（{', '.join(job['e2e'])}）")
-    carried = carried_reviewers(job)
-    for r, v in review_verdicts(job).items():
-        lines.append(f"- レビュー（{r}）: {v}" + (f"（round {carried[r]} を引き継ぎ。担当のタスクに変更なし）" if r in carried else ""))
-    if uses_approver(job):
-        decision = first_line(approve_dir(job) / "decision.md")
-        carried = (job.get("verified") or {}).get("approve")
-        if decision is None and carried:
-            decision = f"APPROVE（round {carried['round']} を引き継ぎ。spec の版が同じ）"
-        lines.append(f"- approver: {decision}")
-    answered = [(qid, q) for qid, q in job.get("questions", {}).items() if q["task"] == tid]
-    for qid, q in sorted(answered, key=lambda x: id_num(x[0])):
-        a = job.get("answers", {}).get(q.get("answer") or "", {})
-        lines.append(f"- 問い {qid}: {'仮決定どおり' if a.get('matches') else '答えで直した'}（{q.get('answer') or '未回答'}）")
-    return "\n".join(lines) + "\n"
 
 
 def pr_body(path):
@@ -1873,12 +2388,13 @@ def push_and_open_prs(job):
     notes = []
     for tid in topo_order(job):
         t = job["tasks"][tid]
-        body = pr_body(task_dir(job, tid) / "pr.md") + factory_record(job, tid)
+        plain = pr_body(task_dir(job, tid) / "pr.md")
+        body = body_with_shots(job, tid, plain)
         write_atomic(task_dir(job, tid) / "pr-body.md", body)  # 出した説明の写し
         if t["pr"]:
             if not dry(job):
                 run(["git", "-C", t["worktree"], "push", "origin", t["branch"]])
-                run(["gh", "pr", "edit", t["pr"], "--body", body], cwd=t["worktree"])  # 記録を最新の round に
+                edit_pr_body(job, tid, body)  # pr.md の直しと、撮り直した画像を PR に
             n, resolved = reply_threads(job, tid)  # push のあと（返信が指す変更が PR に載ってから）
             if n or resolved:
                 notes.append(f"{tid} のスレッドに返信 {n} 件・resolve {resolved} 件"
@@ -1899,8 +2415,13 @@ def push_and_open_prs(job):
             t["pr"] = existing.stdout.strip()
         else:
             t["pr"] = run(["gh", "pr", "create", "--base", base, "--head", t["branch"],
-                           "--title", title, "--body", body], cwd=t["worktree"]).stdout.strip()
+                           "--title", title, "--body", plain], cwd=t["worktree"]).stdout.strip()
         save(job)  # 途中で落ちても、作れた PR の URL を残す
+        if body != plain:
+            edit_pr_body(job, tid, body)
+    by_hand = [tid for tid in job.get("shot_by_hand") or [] if tid in job["tasks"]]
+    if by_hand:
+        notes.append(f"画面を変えた {', '.join(by_hand)} は factory が{'撮らない道な' if is_light(job) else '画面を起動できない'}ので、PR に前後のスクリーンショットの表を人が足す（rules/pr-screenshots.md）")
     return notes
 
 
@@ -2008,7 +2529,7 @@ def cmd_feedback_from_review(job_id, targets, pr_url, review_id, note):
     if tid is None:
         refuse(f"この job の PR ではない: {pr_url}（" + ", ".join(f"{x} {t.get('pr')}" for x, t in job["tasks"].items()) + "）")
     if job["stage"] not in ("human-review", "needs-human"):
-        refuse(f"feedback は human-review か needs-human の job にだけ（今は {job['stage']}）")
+        refuse(feedback_stage_message(job))
     repo, num = pr
     comments = gh_json_lines(["--paginate", f"repos/{repo}/pulls/{num}/comments", "--jq",
                               ".[] | {id, in_reply_to_id, pull_request_review_id, path, line, original_line, body, html_url}"])
@@ -2049,20 +2570,67 @@ def topo_order(job):
     return order
 
 
+def accept_uncovered(job):
+    """受け入れ観点で覆われていない AC があれば、その理由。無ければ None。"""
+    for plan in fe_plans(job):
+        res = run([sys.executable, HARNESS / "trace-ac.py", "accept",
+                   job_dir(job["id"]) / f"spec-v{job['spec_version']}" / plan, viewpoints_path(job, plan)], check=False)
+        if res.returncode != 0:
+            return f"{plan} の AC が受け入れ観点で覆われていない（trace-ac.py accept）:\n{(res.stdout + res.stderr).strip()}"
+    return None
+
+
 def cmd_advance(job_id, stage, reason=None):
     job = load(job_id)
     old = job["stage"]
-    if stage not in JOB_TRANSITIONS.get(old, set()):
-        refuse(f"{job_id}: {old} → {stage} には動かせない（動かせる先: {', '.join(sorted(JOB_TRANSITIONS.get(old, []))) or 'なし'}）")
-    note = ""
+    allowed = transitions(job)
+    if stage not in allowed:
+        refuse(f"{job_id}: {old} → {stage} には動かせない（動かせる先: {', '.join(sorted(allowed)) or 'なし'}）")
+    note = left = ""
 
     pending = pending_tasks(job)
     if old in ("reviewing", "approving") and stage != "needs-human":
         refuse_if_worktree_mutated(job)  # 作り直しでも、レビュアーの変更を builder が引き継がないように
     if old == "reviewing":
         remember_reviews(job)  # 拒否されたら保存しないので、通った遷移だけに残る
+        if is_light(job) and stage != "needs-human":
+            verdicts = review_verdicts(job)
+            if stage != "building" and any(v is None for v in verdicts.values()):
+                refuse("レビューが揃っていない")
+            if stage == "human-review" and lane_breaks(job):
+                refuse(f"軽い道の条件から外れた（{'、'.join(lane_breaks(job))}）。`advance integrating` で今の道に戻す")
+            if not pending and all(verdicts.values()):
+                job["light_review"] = {"round": job["review_round"], "spec": job["spec_version"]}
+            job["lane_flagged"] = flagged_surfaces(job)
+            if stage == "integrating":
+                if any(v != "VERDICT: PASS" for v in verdicts.values()):
+                    refuse("PASS でないレビューがある（building に戻す。今の道にはそのときに戻る）")
+                left = leave_light(job)
+                job["review_round"] += 1  # 増えたレビュアーも含めて、新しい round でレビューし直す
+    if old != "reviewing" and stage == "integrating":
+        left = leave_light(job)
 
-    if stage == "integrating":
+    if is_light(job) and old in ("building", "needs-human") and stage in ("reviewing", "human-review"):
+        not_done = [tid for tid, t in job["tasks"].items() if t["stage"] != "done"]
+        if not_done:
+            refuse(f"終わっていないタスクがある: {', '.join(not_done)}")
+        if pending:
+            refuse(f"答えで作り直すタスクがある: {', '.join(pending)}")
+        if stage != after_building(job):
+            refuse(f"軽い道の次の工程は {after_building(job)}"
+                   + (f"（条件から外れた: {'、'.join(lane_breaks(job))}）" if lane_breaks(job) else ""))
+        job["shot_by_hand"] = [tid for tid in topo_order(job) if screen_changes(job, job["tasks"][tid])] if profile(job)["screenshots"] else []
+        if stage == "reviewing":
+            review_dir(job).mkdir(parents=True, exist_ok=True)
+            by = carry_reviews(job)
+            note = "レビューを引き継ぐ: " + ", ".join(f"{r}（round {n}）" for r, n in by.items()) if by else ""
+        else:
+            if open_questions(job):
+                refuse(f"答えの無い問いがある: {', '.join(open_questions(job))}（仮決定のまま PR にしない。設計セッションの答えを待つ）")
+            replied = push_and_open_prs(job)
+            note = "PR: " + ", ".join(f"{tid} {t['pr']}" for tid, t in job["tasks"].items()) + "".join(f"。{r}" for r in replied)
+
+    elif stage == "integrating":
         not_done = [tid for tid, t in job["tasks"].items() if t["stage"] != "done"]
         if not_done:
             refuse(f"終わっていないタスクがある: {', '.join(not_done)}")
@@ -2079,8 +2647,9 @@ def cmd_advance(job_id, stage, reason=None):
             refuse(f"統合の gate が PASS ではない（{checks}）。`factory/bin/gate {job_id} --integration`")
         if pending:
             refuse(f"答えで作り直すタスクがある: {', '.join(pending)}")
-        if stage == "reviewing" and uses_screen(job) and not accept_carried(job):
-            refuse("受け入れテストか回帰の E2E を流す job なので、先に accepting")
+        if stage == "reviewing" and needs_screen(job):
+            refuse("受け入れテストか回帰の E2E を流す job なので、先に accepting" if not shoots(job) or shots_settled(job)
+                   else "PR に載せる前後のスクリーンショットを撮る job なので、先に accepting")
         if stage == "accepting":
             if not uses_screen(job):
                 refuse("受け入れテストを流さない job（回帰の E2E も無い。FE タスク・env アダプタ・種別・回帰の範囲による）。reviewing へ")
@@ -2089,11 +2658,16 @@ def cmd_advance(job_id, stage, reason=None):
             missing = [p for p in fe_plans(job) if not viewpoints_path(job, p).exists()]
             if missing:
                 refuse(f"受け入れ観点がまだ無い: {', '.join(missing)}（design-accept の完了を待つ）")
-            job["accept_round"] = job.get("accept_round", 0) + 1
+            if accept_carried(job) and shoots(job) and not shots_settled(job):
+                note = f"受け入れテストは round {job['accept_round']} の PASS を引き継ぎ、撮影だけやり直す"
+            else:
+                job["accept_round"] = job.get("accept_round", 0) + 1
+            if shoots(job) and not shots_settled(job):
+                job["shots_round"] = job.get("shots_round", 0) + 1
             accept_dir(job).mkdir(parents=True, exist_ok=True)
         else:
-            if uses_screen(job):
-                job["accept_carried_at"] = job["review_round"]
+            settle_shots(job)
+            if accepts(job):
                 note = f"受け入れテストは round {job['accept_round']} の PASS を引き継ぐ（FE のタスクと spec の版が同じ）"
             review_dir(job).mkdir(parents=True, exist_ok=True)
             by = carry_reviews(job)
@@ -2109,11 +2683,10 @@ def cmd_advance(job_id, stage, reason=None):
         regression = first_line(accept_dir(job) / "regression.md")
         if regresses(job) and regression != "REGRESS: PASS":
             refuse(f"回帰の E2E が PASS ではない（{regression}）。FAIL なら needs-human（`factory/bin/gate {job_id} --regression`）")
-        for plan in fe_plans(job):
-            res = run([sys.executable, HARNESS / "trace-ac.py", "accept",
-                       job_dir(job_id) / f"spec-v{job['spec_version']}" / plan, viewpoints_path(job, plan)], check=False)
-            if res.returncode != 0:
-                refuse(f"{plan} の AC が受け入れ観点で覆われていない（trace-ac.py accept）:\n{(res.stdout + res.stderr).strip()}")
+        uncovered = accept_uncovered(job)
+        if uncovered:
+            refuse(uncovered)
+        settle_shots(job)
         if accepts(job):
             job.setdefault("verified", {})["accept"] = snapshot(job, fe_only=True, round=job["accept_round"])
         review_dir(job).mkdir(parents=True, exist_ok=True)
@@ -2133,6 +2706,7 @@ def cmd_advance(job_id, stage, reason=None):
         targets = with_stacked(job, accept_ng_tasks(job))
         for tid in targets:
             job["tasks"][tid]["stage"] = "rework"
+        shelve_review_data(job_id, targets)
         note = "受け入れ NG で rework: " + ", ".join(sorted(targets))
 
     elif stage == "approving":
@@ -2163,6 +2737,7 @@ def cmd_advance(job_id, stage, reason=None):
         # 答えで作り直す。レビューの周回の予算は使わない
         for tid in with_stacked(job, pending):
             job["tasks"][tid]["stage"] = "rework"
+        shelve_review_data(job_id, with_stacked(job, pending))
         job["review_round"] += 1
         note = "答えで rework: " + ", ".join(pending)
 
@@ -2187,6 +2762,7 @@ def cmd_advance(job_id, stage, reason=None):
             targets = set(job["tasks"])
         for tid in targets:
             job["tasks"][tid]["stage"] = "rework"
+        shelve_review_data(job_id, targets)
         job["review_round"] += 1
         note = "rework: " + ", ".join(sorted(targets))
 
@@ -2196,11 +2772,20 @@ def cmd_advance(job_id, stage, reason=None):
     elif stage == "done":
         if any(not t["pr"] for t in job["tasks"].values()):
             refuse("PR の無いタスクがある")
+        if pending:
+            refuse(f"答えで作り直すタスクがある: {', '.join(pending)}（building に戻す）")
+        if open_questions(job):
+            refuse(f"答えの無い問いがある: {', '.join(open_questions(job))}（答えてから。仮決定のままでよければ、そのとおりと答える）")
         untaken = untaken_posts(job)
         if untaken:
             refuse("ページから投稿したレビューを反映していない: "
                    + ", ".join(f"{tid} {RP.post_summary(p)}" for tid, p in untaken)
                    + f"。`factory/bin/job take-review {job_id}` で反映してから")
+        if ci_lines(job):
+            if is_light(job) or not (reason or "").strip():  # 軽い道では、統合の gate の代わりに CI が止める
+                refuse(f"PR の CI がまだ通っていない。`factory/bin/job ci {job_id}` で待ってから"
+                       + ("" if is_light(job) else "（この変更と関係の無い失敗だと人が確かめたなら、理由を stdin で渡すと done にできる）"))
+            note = f"CI が通っていないまま人が done にした: {reason.strip()}"
         for s in steps_status(job):
             if s["name"] != "before-done" or step_settled(s):
                 continue
@@ -2213,23 +2798,25 @@ def cmd_advance(job_id, stage, reason=None):
                    + ", ".join(f"{r['ticket']} → {r['target']}" for r in behind)
                    + f"。`factory/bin/job ticket-status {job_id}` の遷移で進め、`--synced` で記録してから")
         changes_md = product_of(job).design_docs / ticket_of(job) / "spec-changes.md"
-        res = run([sys.executable, HARNESS / "spec-sync.py", changes_md], check=False)
+        res = run([sys.executable, HARNESS / "spec-sync.py", changes_md,
+                   "--work", parse_job_id(job["id"])[2]], check=False)
         if res.returncode != 0:
             refuse("仕様の変更が文書に反映しきれていない（spec-sync.py）。PRD・SRS・DD などを直して「済」にしてから:\n"
                    + (res.stdout + res.stderr).strip())
         if not dry(job):
             for t in job["tasks"].values():
                 # 前の版で draft で出した PR は、人の OK で外す（マージはしない）。draft でなければ何もしない
-                draft = run(["gh", "pr", "view", t["pr"], "--json", "isDraft", "--jq", ".isDraft"], cwd=t["worktree"])
+                # PR は URL で指すので、タスクの worktree は要らない（PR のマージのあとに片付けられていても落ちない）
+                cwd = repo_path(job, t)
+                cwd = cwd if cwd.is_dir() else None
+                draft = run(["gh", "pr", "view", t["pr"], "--json", "isDraft", "--jq", ".isDraft"], cwd=cwd)
                 if draft.stdout.strip() == "true":
-                    run(["gh", "pr", "ready", t["pr"]], cwd=t["worktree"])
-        if job.get("integration"):
-            destroy_env(job, job["integration"]["branch"])
-        job["env"] = None
+                    run(["gh", "pr", "ready", t["pr"]], cwd=cwd)
+        destroy_envs(job)
         job["ended"] = now()
         stopped = RP.stop_pages(job_dir(job_id))  # 人の OK が出たので、レビューページは要らない（pr-review の片付けと同じ）
         if stopped:
-            note = f"レビューページを止めた: {', '.join(stopped)}"
+            note = "。".join(x for x in (note, f"レビューページを止めた: {', '.join(stopped)}") if x)
 
     elif stage == "needs-human":
         note = reason or ""
@@ -2237,11 +2824,23 @@ def cmd_advance(job_id, stage, reason=None):
             decision = approve_dir(job) / "decision.md"
             if first_line(decision) == "ESCALATE":
                 note = (section(decision.read_text(), "人に確かめること") or "").strip() or "approver が ESCALATE"
+        if old == "accepting":
+            if shoots(job) and not shots_settled(job) and not note.strip():
+                state, why = shots_status(job)
+                note = f"PR に載せる前後のスクリーンショットを撮れない: {why[0]}" if state == "blocked" else ""
+            if accepts(job) and first_line(accept_dir(job) / "result.md") == "ACCEPT: PASS" and not accept_uncovered(job):
+                # 撮影だけで止まったとき、統合からやり直しても受け入れテストを流し直さない
+                job.setdefault("verified", {})["accept"] = snapshot(job, fe_only=True, round=job["accept_round"])
         job["needs_human"] = {"at": now(), "from": old, "reason": note.strip()}
         if job.get("env"):
             env_down(job)
             note += "（画面を止めた）"
 
+    if old == "reviewing" and stage == "building":
+        left = leave_light(job)  # 顔ぶれが変わるので、上の判定の揃いを見たあとで
+    note = "。".join(x for x in (note, left) if x)
+    if stage == "human-review":
+        drop_failed_ci(job)
     job["stage"] = stage
     log(job, f"{old} → {stage}" + (f"（{note}）" if note else ""))
     save(job)
@@ -2388,9 +2987,7 @@ def cmd_abandon(job_id, reason, requirement_to=None):
                + "\n".join(f"  {k}: {v}" for k, v in ABANDON_REQUIREMENT.items())
                + f"\n  例: factory/bin/job abandon {job_id} --requirement pending（理由を stdin で）\n"
                "  pending・stop は、要件のステータスを Jira で進める（`job ticket-status` に出る）")
-    if job.get("integration"):
-        destroy_env(job, job["integration"]["branch"])
-    job["env"] = None
+    destroy_envs(job)
     RP.stop_pages(job_dir(job_id))
     old = job["stage"]
     job["stage"] = "abandoned"
@@ -2428,6 +3025,8 @@ def cmd_cleanup(job_id):
             targets[(integ["accept_be"]["repo"], integ["branch"])] = None
         for repo in integ.get("e2e_repos") or {}:  # 回帰の E2E の画面に足したリポ（同じ名前・ローカルだけ）
             targets[(repo, integ["branch"])] = None
+    for repo in job.get("before_repos") or []:  # スクリーンショット用の、変更の前の画面（ローカルだけ）
+        targets[(repo, before_branch(job))] = None
 
     found, dirty = [], []
     for (repo, branch), t in targets.items():
@@ -2437,6 +3036,8 @@ def cmd_cleanup(job_id):
             continue
         if wt and Path(wt).resolve() == Path(main_worktree(path)).resolve():
             refuse(f"{repo} の {branch} はメインのチェックアウトで使われている。人に別のブランチへ切り替えてもらってから片付ける")
+        if wt and branch == before_branch(job):
+            reset_before(wt)
         if wt and run(["git", "-C", wt, "status", "--porcelain"]).stdout.strip():
             dirty.append(wt)
         found.append((repo, path, branch, t, wt))
@@ -2445,9 +3046,9 @@ def cmd_cleanup(job_id):
 
     # 落ちやすいもの（画面・DB）を先に。ここで落ちても worktree とブランチは残っていて、流し直せば続きから
     pages = RP.stop_pages(job_dir(job_id))
-    if integ:
-        destroy_env(job, integ["branch"])
+    destroy_envs(job)
     dbs = [t["test_db"] for t in job["tasks"].values() if t.get("test_db")]
+    dbs += [attack_test_db(t, a) for t in job["tasks"].values() if t.get("test_db") for a in attackers(job)]
     if integ and integ.get("test_db"):
         dbs.append(integ["test_db"])
     script = prod.adapter("testdb")
@@ -2515,18 +3116,40 @@ def cmd_brief(job_id, args):
         if kind != "approve" and kind not in job["reviewers"]:
             refuse(f"この job のレビュアーに {kind} はいない（{', '.join(job['reviewers'])}。approver は approve）")
         lines = [f"Job: {job_id}. Job folder: {jd}/. Review round: {job['review_round']}. Kind: {kind_of(job)}（{KIND_HINTS[kind_of(job)]}）."]
-        lines += [f"Task: {tid}. Repo: {t['repo']}. Worktree: {t['worktree']}. Base: {t['base']}."
+        lines += [f"Task: {tid}. Repo: {t['repo']}. Worktree: {t['worktree']}. {review_base(t)}. Owned: {', '.join(t['owned'])}."
                   for tid, t in job["tasks"].items()]
+        if kind != "approve":
+            lines.append("Owned（担当パス）の外のファイルは、この job では変えられない（gate が外の変更で FAIL する）。"
+                         "外のファイルへの指摘は CHANGES にせず Notes に書く.")
+        if is_light(job) and kind == "code":
+            lines.append(f"Lane: light（レビューは 1 回だけで、直したあとはレビューしない）. CHANGES にするのは確度 {profile(job)['fix_confidence']} 以上の指摘があるときだけで、"
+                         "Findings にもそれだけを書き、低いものは Notes に書く. 差分が money・auth・pii（お金・権限・個人情報）に触れているなら、"
+                         "review-code.md の 2 行目に `SURFACES: money, auth` の形で書く（factory が今の道に戻し、専任のレビューを足す）.")
+        elif kind == "code":
+            lines.append(f"Surfaces（plan の影響面）: {', '.join(job.get('surfaces', [])) or 'なし'}. ここに無い money・auth・pii（お金・権限・個人情報）に"
+                         "差分が触れているなら、review-code.md の 2 行目に `SURFACES: pii` の形で書く（factory が専任のレビューを足す）.")
         vp = R.review_viewpoints(prod, kind) or (R.review_viewpoints(prod, "security") if kind == "adversarial" else None)
         lines.append(f"Viewpoints（プロダクトの観点）: {vp}" if vp else "Viewpoints: なし（エージェント定義の観点だけ）")
         if kind == "adversarial":
             lines.append("Attacks: " + ", ".join(f"{a} {attack_file(job, a)}" for a in attackers(job))
                          + "（敵役の書いたもの。ここの指摘を流し直して確かめる）.")
+            lines += decided_lines(job)
+        if job.get("shot_tasks") and kind != "approve":
+            lines.append("Screenshots: " + (f"{jd / job['pr_shots']}/（前後の画面と {PS.MANIFEST}。" if job.get("pr_shots") else "撮らずに進めると人が決めた（")
+                         + "表は PR を出すときに factory が本文へ入れるので、pr.md に無いことは指摘しない）.")
         kvp = R.review_viewpoints(prod, f"{kind}-{kind_of(job)}")
         if kvp:
             lines.append(f"Kind viewpoints（プロダクトの、種別 {kind_of(job)} の観点）: {kvp}")
         if kind == "approve":
             lines.append(decisions_line(approve_dir(job) / "decisions.tsv"))
+            if waived_reviewers(job):
+                lines.append(f"Waived: {review_dir(job) / 'human.md'}（{', '.join(sorted(waived_reviewers(job)))} の CHANGES の指摘を、"
+                             "人が見送ると決めた。その指摘は PASS と同じに扱い、同じ指摘を理由に ESCALATE しない）.")
+            resolved = job.get("budget_resolved") or {}
+            if resolved.get("round") == job["review_round"]:
+                lines.append(f"Resolved: {review_dir(job) / 'human.md'}（レビューは spec-v{resolved['from']} に対するもの。"
+                             f"そのあと v{resolved['to']} で変わったのは文言だけで、実装は今のままでよいと人が決めた。"
+                             "作り直していないことを理由に ESCALATE しない。差分が今の実装と食い違うときだけ ESCALATE する）.")
         repos = {t["repo"]: t["worktree"] for t in job["tasks"].values()}
         print("\n".join(lines + rules_block(prod, repos, "review")))
         return
@@ -2537,11 +3160,12 @@ def cmd_brief(job_id, args):
         out = attack_file(job, angle)
         lines = [f"Job: {job_id}. Job folder: {jd}/. Review round: {job['review_round']}. Kind: {kind_of(job)}（{KIND_HINTS[kind_of(job)]}）.",
                  f"Angle: {angle}. Output: {out}. Repro dir: {out.parent / angle}/（再現のスクリプト・テストはここだけに置く）."]
-        lines += [f"Task: {tid}. Repo: {t['repo']}. Worktree: {t['worktree']}（読むだけ。ファイルを作らない・変えない）. Base: {t['base']}. "
-                  f"Test DB: {t['test_db'] + '_atk_' + angle if t.get('test_db') else 'なし'}."
+        lines += [f"Task: {tid}. Repo: {t['repo']}. Worktree: {t['worktree']}（読むだけ。ファイルを作らない・変えない）. {review_base(t)}. "
+                  f"Test DB: {attack_db_line(job, tid, t, angle)}."
                   for tid, t in job["tasks"].items()]
         vp = R.review_viewpoints(prod, "adversarial") or R.review_viewpoints(prod, "security")
         lines.append(f"Viewpoints（プロダクトの勘所。どこを壊しにいくかの手がかり）: {vp}" if vp else "Viewpoints: なし")
+        lines += decided_lines(job)
         repos = {t["repo"]: t["worktree"] for t in job["tasks"].values()}
         print("\n".join(lines + rules_block(prod, repos, "review")))
         return
@@ -2562,6 +3186,9 @@ def cmd_brief(job_id, args):
              f"{'' if prod.flag(t['repo'], 'scoped_tests') else '（このリポのチェックは範囲を選べない）'}. "
              f"Freeze tests: {'yes' if profile(job)['freeze_tests'] else 'no'}. "
              f"Baseline: {BASELINE_HINTS.get(profile(job)['baseline'], 'なし')}."]
+    if is_light(job):
+        lines.append(f"Lane: light. review-code.md の指摘で直すのは、確度 {profile(job)['fix_confidence']} 以上のものと、確度の書いていないもの"
+                     "（それより低いものは build.md に見送りと書く）.")
     linked = [f"{spec['column']} {value or '不明（設計セッションに問いで聞く）'}"
               + (f"（pr.md の「{spec['pr_section']}」にリンクを書く）" if spec.get("pr_section") else "")
               for spec, value in task_tickets(job, tid)]
@@ -2574,6 +3201,39 @@ def cmd_brief(job_id, args):
     if knowledge:
         lines.append("Knowledge（プロダクトの知識。触る領域のものだけ読む）: " + ", ".join(knowledge))
     print("\n".join(lines + rules_block(prod, {t["repo"]: t["worktree"]}, "build")))
+
+
+def review_base(t):
+    """レビュアー・敵役が差分を取る起点（`git diff <起点>...HEAD`）。gate の task_origin と同じく、使い回したブランチは
+    job が始めたときの HEAD（t["start"]）。PR の向き先（t["base"]）からだと、前の work のコミットまで指摘してしまう。"""
+    if t.get("start"):
+        return f"Base: {t['start']}（使い回したブランチで job を始めたときの HEAD。PR の向き先は {t['base']}。これより前のコミットは前の work なので見ない）"
+    return f"Base: {t['base']}"
+
+
+def decided_lines(job):
+    """敵役・検証役に渡す、確定した答え（answers/ の A-n）と台帳（open-questions.md）の「確定」の行。
+    決まったことを意図と読まずに指摘すると、確定した決定を覆す作り直しに入る（#447）。"""
+    lines = []
+    answers = sorted(job.get("answers", {}), key=id_num)
+    if answers:
+        jd = job_dir(job["id"])
+        lines.append("Answers（実装中の問いで確定した答え）: "
+                     + ", ".join(str(jd / "answers" / f"{a}.md") for a in answers) + ".")
+    path = ledger_path(job)
+    rows = path.read_text().splitlines() if path.exists() else []
+    table = ledger_table(rows)
+    if table:
+        head = md_cells(rows[table[0]])
+        if {"状態", "決定", "問い"} <= set(head):
+            for i in range(table[0] + 2, table[1] + 1):
+                cells = md_cells(rows[i])
+                if len(cells) == len(head) and cells[head.index("状態")] == "確定":
+                    lines.append(f"Decided: {cells[0]} {cells[head.index('問い')]} → {cells[head.index('決定')]}")
+    if lines:
+        lines.append("Decided の行と Answers で「扱わない・見送る」と決めた振る舞いは、意図どおり。Findings にせず、"
+                     "「捨てたもの」に答えの番号（A-n）か台帳の番号（Q-n）を添えて書く.")
+    return lines
 
 
 def decisions_line(path):
@@ -2938,10 +3598,11 @@ def requirement_errors(prod, job_id, rec):
                       "size": f"開発規模（{prod.requirement_fields().get('size')}）"}
             errors.append(f"{key}: {'・'.join(labels[m] for m in missing)} が無い。Jira で埋めてから記録し直す\n"
                           + requirement_usage(prod, job_id))
-        elif prod.asset_target(r) and not (r.get("notified") or {}).get("url"):
+        elif prod.asset_target(r) and not ((r.get("notified") or {}).get("url") or (r.get("notified") or {}).get("none")):
             errors.append(f"{key}: 資産計上の判断の対象（{r['business']}・{r['size']}）なのに、判断の依頼を送った記録が無い"
                           f"（判断の結果は待たない）。{prod.asset_notify} に依頼を送り、メッセージの URL を記録する:\n"
-                          f"  factory/bin/job requirement {job_id} --notified {key} <Slack のメッセージの URL>")
+                          f"  factory/bin/job requirement {job_id} --notified {key} <Slack のメッセージの URL>\n"
+                          f"  （依頼しない要件は `--notified {key} --none` で、理由を stdin で）")
     return errors
 
 
@@ -2949,7 +3610,7 @@ def requirement_warnings(prod, job_id, rec):
     return [f"{key}: 資産性の判断がまだ（{prod.asset_notify} の依頼への答えが来たら "
             f"`factory/bin/job requirement {job_id} --set '{{\"{key}\": {{\"judgment\": \"資産\" か \"非資産\"}}}}'`）"
             for key, r in (rec.get("implements") or {}).items()
-            if prod.asset_target(r) and not r.get("judgment")]
+            if prod.asset_target(r) and not r.get("judgment") and not (r.get("notified") or {}).get("none")]
 
 
 def save_requirement(job_id, rec, event):
@@ -2974,8 +3635,9 @@ def cmd_requirement(job_id, opts, stdin=""):
         for key, r in (rec.get("implements") or {}).items():
             mark = "資産計上の判断の対象" if prod.asset_target(r) else "対象外"
             notified = (r.get("notified") or {}).get("url")
+            skipped = (r.get("notified") or {}).get("none")
             print(f"{key}  {r.get('business') or '?'}  {r.get('size') or '?'}  {mark}"
-                  + (f"  依頼 {notified}" if notified else "") + (f"  判断 {r['judgment']}" if r.get("judgment") else "")
+                  + (f"  依頼 {notified}" if notified else "") + (f"  依頼しない（{skipped}）" if skipped else "") + (f"  判断 {r['judgment']}" if r.get("judgment") else "")
                   + f"  {r.get('summary') or ''}")
         if rec.get("none"):
             print(f"要件のチケットを実装しない: {rec['none']}")
@@ -2995,6 +3657,15 @@ def cmd_requirement(job_id, opts, stdin=""):
         key, url = opts[1], opts[2]
         if key not in (rec.get("implements") or {}):
             refuse(f"記録に無い要件: {key}（先に --set で記録する）")
+        if url == "--none":
+            if not stdin.strip():
+                refuse("判断の依頼をしない理由が空（stdin で渡す）")
+            if (rec["implements"][key].get("notified") or {}).get("url"):
+                refuse(f"{key}: 判断の依頼を送った記録がもうある（{rec['implements'][key]['notified']['url']}）")
+            rec["implements"][key]["notified"] = {"at": now(), "none": stdin.strip()}
+            save_requirement(job_id, rec, f"{key} の判断の依頼をしない: {stdin.strip()}")
+            print(f"{job_id}: {key} の資産性の判断の依頼をしない、と記録した")
+            return
         if not prod.asset_notify or not url.startswith(prod.asset_notify.rstrip("/") + "/"):
             refuse(f"依頼のメッセージの URL は {prod.asset_notify}/… で書く（パックの requirement.asset.notify に送ったもの）: {url!r}")
         rec["implements"][key]["notified"] = {"at": now(), "url": url}
@@ -3025,7 +3696,7 @@ def cmd_requirement(job_id, opts, stdin=""):
         for line in requirement_errors(prod, job_id, rec) + requirement_warnings(prod, job_id, rec):
             print(f"注意: {line}")
         return
-    refuse("job requirement <job> [--set <JSON> | --none | --notified <要件のキー> <メッセージの URL>]")
+    refuse("job requirement <job> [--set <JSON> | --none | --notified <要件のキー> (<メッセージの URL> | --none)]")
 
 
 # ---- チケットのステータス（パックの ticket_status）---------------------------
@@ -3339,20 +4010,335 @@ def local_review(jid, tid, body):
     cmd_take_review(jid, {})
 
 
+CI_POLL_SEC = int(os.environ.get("FACTORY_CI_POLL_SEC", "30"))
+CI_TIMEOUT_SEC = int(os.environ.get("FACTORY_CI_TIMEOUT_SEC", str(90 * 60)))
+CI_FAILED = ("fail", "cancel")
+CI_GRACE_SEC = int(os.environ.get("FACTORY_CI_GRACE_SEC", "300"))  # push の直後はチェックがまだ無い。0 件をこれだけ待つ
+# 全部のチェックが終わって見えても、後から登録されるチェック（needs で準備の job を待つテストの job）がある。
+# 同じチェックの並びが終わったまま、これだけ続いてから結果にする
+CI_SETTLE_SEC = int(os.environ.get("FACTORY_CI_SETTLE_SEC", "120"))
+CI_GH_RETRY = 5  # gh が続けて失敗してよい回数（認証・通信の一時的な失敗）
+CI_MAX_REWORK = 2  # CI の失敗で作り直しへ戻す回数の上限（feedback は周回の予算を戻すので、ここで止める）
+
+
+def pr_checks(repo, num, *flags):
+    """gh pr checks の結果 [{name, bucket, link}]。まだ無ければ []、gh が失敗したら None。"""
+    res = subprocess.run(["gh", "pr", "checks", str(num), "-R", repo, "--json", "name,bucket,link", *flags],
+                         capture_output=True, text=True, errors="replace")
+    if res.stdout.strip():
+        return json.loads(res.stdout)
+    if "no required checks" in res.stderr or "no checks reported" in res.stderr:
+        return []
+    print(f"{repo}#{num} のチェックを取れない: {res.stderr.strip()}", file=sys.stderr)
+    return None
+
+
+def ci_checks(repo, num, pattern=None, also=None):
+    """PR のチェック全部 [{name, bucket, link, watched, test}]。gh が失敗したら None。
+    watched は結果を左右するもの。パックの repos.<リポ>.ci_checks（テストの CI。test も付く）と ci_also（ほかに待つもの）に名前が当たるもの。
+    必須かどうかでは選ばない（backend の develop は、feature 環境の一時コミットで落ちる DB の向き先の検査も必須）。
+    pattern が無ければ、必須のチェックがあればそれ、無ければ全部（向き先のブランチで必須が無いことがある）。"""
+    checks = pr_checks(repo, num)
+    if not checks:
+        return checks
+    if pattern:
+        out = [mark_check(c, pattern, also) for c in checks]
+        if not any(c["test"] for c in out) and any(c["bucket"] == "pending" for c in out):
+            # 前の job を待つテストのチェックは、後から登録される。流れていないと決めずに待つ
+            out.append({"name": f"テストの CI の登録待ち（{pattern}）", "bucket": "pending", "link": "", "watched": True, "test": True})
+        return out
+    required = pr_checks(repo, num, "--required")
+    if required is None:
+        return None
+    names = {c["name"] for c in required or checks}
+    return [{**c, "watched": c["name"] in names, "test": False} for c in checks]
+
+
+def mark_check(check, pattern, also, name=None):
+    """チェックに、テストの CI か（test）、結果を左右するか（watched）を付ける。name は照合に使う名前（省くと check の name）。"""
+    name = name or check["name"]
+    test = bool(re.search(pattern, name))
+    return {**check, "test": test, "watched": test or bool(also and re.search(also, name))}
+
+
+def gh_json(*args):
+    """gh の JSON の出力。gh が失敗したら None。"""
+    res = subprocess.run(["gh", *args], capture_output=True, text=True, errors="replace")
+    if res.returncode != 0:
+        print(f"`gh {' '.join(args)}` が失敗: {res.stderr.strip()}", file=sys.stderr)
+        return None
+    try:
+        return json.loads(res.stdout)
+    except json.JSONDecodeError:
+        print(f"`gh {' '.join(args)}` の出力が JSON でない: {res.stdout.strip()[:200]}", file=sys.stderr)
+        return None
+
+
+def ci_dispatch_target(job, tid, repo, num):
+    """PR の向き先でテストの CI が自動で動かないとき、手で起動する CI（パックの repos.<リポ>.ci_dispatch）と PR の head。
+    (設定, {head, sha}) / 起動しないなら (None, None) / gh が失敗したら None。"""
+    conf = (product_of(job).repos.get(job["tasks"][tid]["repo"]) or {}).get("ci_dispatch")
+    if not conf:
+        return None, None
+    pr = gh_json("pr", "view", str(num), "-R", repo, "--json", "baseRefName,headRefName,headRefOid")
+    if pr is None:
+        return None
+    if pr["baseRefName"] in conf.get("auto_bases", []):
+        return None, None
+    return conf, {"head": pr["headRefName"], "sha": pr["headRefOid"]}
+
+
+RUN_BUCKETS = {"success": "pass", "skipped": "skipping", "neutral": "pass", "cancelled": "cancel"}
+
+
+def dispatched_checks(repo, conf, target, dispatched):
+    """手で起動した CI の job を、ci_checks と同じ形で（この実行の結果は PR のチェックの一覧に出ない）。head のコミットの実行がまだ無ければ、
+    1 回だけ起動して（dispatched に記録）、待っている間は pending を 1 つ返す。gh が失敗したら None。"""
+    workflow = conf["workflow"]
+    runs = gh_json("run", "list", "-R", repo, "--workflow", workflow, "--branch", target["head"],
+                   "--event", "workflow_dispatch", "--json", "databaseId,headSha", "-L", "20")
+    if runs is None:
+        return None
+    run = next((r for r in runs if r["headSha"] == target["sha"]), None)
+    if run is None:
+        key = (repo, target["sha"])
+        if key not in dispatched:
+            inputs = [a for k, v in (conf.get("inputs") or {}).items() for a in ("-f", f"{k}={v}")]
+            res = subprocess.run(["gh", "workflow", "run", workflow, "-R", repo, "--ref", target["head"], *inputs],
+                                 capture_output=True, text=True, errors="replace")
+            if res.returncode != 0:
+                print(f"{workflow} を起動できない: {res.stderr.strip()}", file=sys.stderr)
+                return None
+            dispatched.add(key)
+            print(f"{repo} の {target['head']}（{target['sha'][:7]}）で {workflow} を起動した（PR の向き先ではテストの CI が動かない）")
+        return [{"name": workflow, "bucket": "pending", "link": "", "watched": True, "test": True}]
+    detail = gh_json("run", "view", str(run["databaseId"]), "-R", repo, "--json", "status,url,jobs")
+    if detail is None:
+        return None
+    if detail["status"] != "completed":  # job がまだ出そろっていない
+        return [{"name": workflow, "bucket": "pending", "link": detail.get("url", ""), "watched": True, "test": True}]
+    # 手で起動すると、PR の文脈が要る job は関係なく落ちる。結果を左右するのは jobs（テスト）と also に当たる job だけ
+    out = [mark_check({"name": f"{workflow}: {j['name']}", "bucket": RUN_BUCKETS.get(j["conclusion"], "fail"), "link": j.get("url", "")},
+                      conf["jobs"], conf.get("also"), j["name"]) for j in detail["jobs"]]
+    if not any(c["test"] and c["bucket"] == "pass" for c in out):  # 準備の job が落ちてテストが飛ばされた
+        out.append({"name": f"{workflow}: テストの job が 1 つも通っていない（{conf['jobs']}）", "bucket": "fail",
+                    "link": detail.get("url", ""), "watched": True, "test": True})
+    return out
+
+
+def stack_below(job, tid):
+    """tid の PR を積んでいる下のタスク（近い順）。"""
+    out, cur = [], job["tasks"][tid]["base_spec"]
+    while cur in job["tasks"] and cur not in out:
+        out.append(cur)
+        cur = job["tasks"][cur]["base_spec"]
+    return out
+
+
+def ci_running(job):
+    """job ci が待っている最中か（ci.running の pid が生きている）。"""
+    try:
+        os.kill(int((job_dir(job["id"]) / "ci.running").read_text().split()[0]), 0)
+        return True
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def ci_lines(job):
+    """human-review の PR の CI。人のレビュー（レビューページ）の前に通っていること。gate はテストを絞るので、
+    app 全体のテストは CI で確かめる。練習の job（PR が無い）は待たない。"""
+    if not page_tasks(job):
+        return []
+    rec = job.get("ci") or {}
+    if rec.get("round") == job["review_round"] and not rec.get("failed"):
+        return []
+    if ci_running(job):
+        return ["wait ci  # PR の CI を待っている（job ci）"]
+    if rec.get("round") == job["review_round"] and job.get("ci_rework", 0) > CI_MAX_REWORK:
+        return [f"advance needs-human  # CI の失敗での作り直しが上限（{CI_MAX_REWORK} 回）。落ちたチェック: "
+                + "; ".join(f"{tid} {', '.join(names)}" for tid, names in rec["failed"].items())]
+    return [f"ci  # factory/bin/job ci {job['id']} を run_in_background で（PR の CI を待つ。落ちたら feedback で作り直しへ戻る）"]
+
+
+def drop_failed_ci(job):
+    """human-review に入り直すとき、前に落ちた CI の記録を捨てて見直す（同じ round でも、人が流し直していることがある）。"""
+    if (job.get("ci") or {}).get("failed"):
+        del job["ci"]
+
+
+def cmd_ci(job_id):
+    job = load(job_id)
+    if job["stage"] != "human-review":
+        refuse(f"CI を待つのは human-review の job だけ（今は {job['stage']}）")
+    tasks = page_tasks(job)
+    if not tasks:
+        print(f"{job_id}: PR が無い（練習の job）。CI は待たない")
+        return 0
+    mark = job_dir(job_id) / "ci.running"
+    mark.write_text(f"{os.getpid()} {now()}\n")
+    try:
+        started = time.monotonic()
+        deadline = started + CI_TIMEOUT_SEC
+        results, gh_errors, targets, dispatched, settling, looked = {}, 0, {}, set(), {}, {}
+
+        def look(tid):
+            """タスクの PR の CI のチェック（ci_checks の形）。gh が失敗したら None。"""
+            repo, num = tasks[tid]
+            pack = product_of(job).repos.get(job["tasks"][tid]["repo"]) or {}
+            conf, head = targets[tid]
+            if conf and pack.get("ci_checks"):
+                # PR の向き先ではテストの CI が動かない。結果を左右するのは手で起動した実行だけで、PR のチェックは通過の出力に出すだけ
+                checks = pr_checks(repo, num)
+                checks = checks and [{**c, "watched": False, "test": False} for c in checks]
+            else:
+                checks = ci_checks(repo, num, pack.get("ci_checks"), pack.get("ci_also"))
+            if checks is None or not conf:
+                return checks
+            extra = dispatched_checks(repo, conf, head, dispatched)
+            return None if extra is None else checks + extra
+
+        while True:
+            for tid, (repo, num) in tasks.items():
+                if tid not in results:
+                    if tid not in targets:
+                        target = ci_dispatch_target(job, tid, repo, num)
+                        if target is not None:
+                            targets[tid] = target
+                    checks = look(tid) if tid in targets else None
+                    if checks is None:
+                        gh_errors += 1
+                        if gh_errors > CI_GH_RETRY:
+                            print(f"{job_id}: gh でチェックを取れない（{CI_GH_RETRY} 回）。advance needs-human")
+                            return 2
+                        continue
+                    gh_errors = 0
+                    looked[tid], checks = checks, [c for c in checks if c["watched"]]
+                    if not checks and time.monotonic() - started < CI_GRACE_SEC:
+                        continue  # push の直後で、チェックがまだ登録されていない
+                    if any(c["bucket"] == "pending" for c in checks):
+                        settling.pop(tid, None)
+                        continue
+                    names = sorted(c["name"] for c in checks)
+                    seen = settling.get(tid)
+                    if not seen or seen[0] != names:
+                        settling[tid] = (names, time.monotonic())
+                        continue  # 後からチェックが登録されないか、もう一度見る
+                    if time.monotonic() - seen[1] < CI_SETTLE_SEC:
+                        continue
+                    pattern = (product_of(job).repos.get(job["tasks"][tid]["repo"]) or {}).get("ci_checks")
+                    if pattern and not any(c["test"] and c["bucket"] == "pass" for c in checks):  # 単体テストが流れていない
+                        checks = checks + [{"name": f"単体テストのチェックが 1 つも通っていない（{pattern}）", "bucket": "fail",
+                                            "link": job["tasks"][tid]["pr"]}]
+                    results[tid] = [c for c in checks if c["bucket"] in CI_FAILED]
+            if len(results) == len(tasks):
+                break
+            if time.monotonic() > deadline:
+                waiting = ", ".join(f"{tid} {job['tasks'][tid]['pr']}" for tid in tasks if tid not in results)
+                print(f"{job_id}: CI が {CI_TIMEOUT_SEC // 60} 分で終わらない: {waiting}。advance needs-human")
+                return 2
+            time.sleep(CI_POLL_SEC)
+        # 上に積んだ PR で落ちたチェックが、下の PR でも落ちているなら、直すのは下から（上の builder は下の担当パスを変えられない）。
+        # 向き先で必須のチェックが違い、下ではそのチェックを見ていないことがある
+        for tid in tasks:
+            names = {c["name"] for c in results[tid] if c["bucket"] in CI_FAILED}
+            for low in stack_below(job, tid) if names else []:
+                if low not in tasks:
+                    continue
+                while True:
+                    checks = look(low)
+                    if checks is None:
+                        gh_errors += 1
+                        if gh_errors > CI_GH_RETRY:
+                            print(f"{job_id}: gh でチェックを取れない（{CI_GH_RETRY} 回）。advance needs-human")
+                            return 2
+                        time.sleep(CI_POLL_SEC)
+                        continue
+                    gh_errors = 0
+                    same = [c for c in checks if c["name"] in names]
+                    if not any(c["bucket"] == "pending" for c in same) or time.monotonic() > deadline:
+                        break
+                    time.sleep(CI_POLL_SEC)
+                have = {c["name"] for c in results[low]}
+                results[low] += [c for c in same if c["bucket"] in CI_FAILED and c["name"] not in have]
+    finally:
+        mark.unlink(missing_ok=True)
+    job = load(job_id)  # 待っている間に変わっていることがある
+    if job["stage"] != "human-review":
+        print(f"{job_id}: CI を待っている間に job が {job['stage']} に動いた。結果は記録しない（job next で続ける）")
+        return 0
+    failed = {tid: fs for tid, fs in results.items() if fs}
+    job["ci"] = {"round": job["review_round"], "at": now(),
+                 "failed": {tid: [c["name"] for c in fs] for tid, fs in failed.items()}}
+    log(job, "ci " + ("; ".join(f"{tid}: {', '.join(c['name'] for c in fs)} が落ちた" for tid, fs in failed.items())
+                      if failed else "通過"))
+    if not failed:
+        save(job)
+        print(f"{job_id}: CI 通過（" + ", ".join(f"{tid} {job['tasks'][tid]['pr']}" for tid in tasks) + "）")
+        for tid in tasks:
+            seen = [f"{c['name']}: {c['bucket']}" for c in looked[tid] if c["watched"]]
+            unseen = [f"{c['name']}: {c['bucket']}" for c in looked[tid] if not c["watched"] and c["bucket"] not in ("pass", "skipping")]
+            print(f"  {tid} の見たチェック: {', '.join(seen) or 'なし'}")
+            if unseen:
+                print(f"  {tid} の見ていないチェックで通っていないもの: {', '.join(unseen)}")
+        return 0
+    job["ci_rework"] = job.get("ci_rework", 0) + 1
+    if job["ci_rework"] > CI_MAX_REWORK:
+        save(job)
+        print(f"{job_id}: CI が落ちた（作り直しは {CI_MAX_REWORK} 回まで）。advance needs-human: "
+              + "; ".join(f"{tid}: {', '.join(c['name'] for c in fs)}" for tid, fs in failed.items()))
+        return 2
+    def shared(tid, name):
+        """同じチェックが下の PR でも落ちているときに、指摘の行へ添える文。"""
+        low = [t for t in stack_below(job, tid) if name in {c["name"] for c in failed.get(t, [])}]
+        return f"（下の {low[-1]} の PR でも落ちている。{low[-1]} の直しを取り込んでから確かめる）" if low else ""
+
+    text = "PR の CI が落ちた。gate は関係するテストに絞っているので、app 全体のテストは CI で確かめている。" \
+           "落ちたチェックのログを読み、落ちたテストだけを手元で流し直してから、この変更が原因なら直す" \
+           "（起点でも落ちる既存の失敗や、手元では通る不安定なテストなら、直さずに build.md に理由を書く）。\n\n" + \
+           "\n".join(f"- {tid}（{job['tasks'][tid]['pr']}）: {c['name']} {c.get('link') or ''}".rstrip() + shared(tid, c["name"])
+                     for tid, fs in failed.items() for c in fs) + "\n"
+    print(apply_feedback(job, sorted(failed), text))
+    save(job)
+    return 1
+
+
+def review_page_state(job, tid):
+    """今の round のレビュー画面のデータの状態: unasked（まだ頼んでいない）/ building（組み立て中）/ ready。
+    next の行とダッシュボードの画面が同じ判定を使う（画面を止めるのは、next が組み直しを出しているときだけ）。"""
+    rec = job.get("review_pages", {}).get(tid)
+    if not rec or rec["round"] != job["review_round"]:
+        return "unasked"
+    data = RP.page_data(job_dir(job["id"]), tid)
+    return "ready" if data.exists() and data.stat().st_mtime >= rec["at_epoch"] else "building"
+
+
 def review_page_lines(job):
+    if not profile(job)["review_page"]:
+        return []
     jd = job_dir(job["id"])
-    started = job.get("review_pages", {})
     lines = []
     for tid in page_tasks(job):
-        rec = started.get(tid)
         data = RP.page_data(jd, tid)
-        if not rec or rec["round"] != job["review_round"]:
+        state = review_page_state(job, tid)
+        if state == "unasked":
             lines.append(f"review-page {tid} {CONFIG['review_page_model']}  # job review-page {job['id']} {tid} のあと "
                          f"factory-review-page に {data} を組み立てさせる")
-        elif not data.exists() or data.stat().st_mtime < rec["at_epoch"]:
+        elif state == "building":
             lines.append(f"wait review-page {tid}  # レビュー画面のデータを組み立て中")
         # 組み立てたら、人がダッシュボードのレビュー画面で見る。PR ごとのサーバは立てない
     return lines
+
+
+def gh_text(*args):
+    res = subprocess.run(["gh", *args], capture_output=True, text=True, errors="replace")
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
+def is_self_pr(repo, number):
+    """PR の author が `gh api user` の login と同じか。gh が失敗したら None（factory.json に入れず、投稿の画面で人が確かめる）。"""
+    author = gh_text("pr", "view", str(number), "-R", repo, "--json", "author", "--jq", ".author.login")
+    me = gh_text("api", "user", "--jq", ".login")
+    return author == me if author and me else None
 
 
 def cmd_review_page(job_id, tid, again=False):
@@ -3384,10 +4370,13 @@ def cmd_review_page(job_id, tid, again=False):
         "requirements": RP.requirements(job, tid, jd, work_dir(job_id), fallback_goal=title),
         "requirements_source": "factory_spec",
     }
+    self_pr = is_self_pr(pr[0], pr[1])
+    if self_pr is not None:  # 事実なので gh の比較で決める（エージェントの欄にすると、ひな形の false が残る #425）
+        factory["self_pr"] = self_pr
     write_atomic(d / "factory.json", json.dumps(factory, ensure_ascii=False, indent=2) + "\n")
     same_round = again and rec and rec["round"] == job["review_round"]
     if not (same_round and (d / "content.json").exists()):  # 新しい round は雛形から（前の round の指摘を残さない）
-        write_atomic(d / "content.json", json.dumps({"self_pr": False, "overview": {}, "steps": [], "ai_findings": []},
+        write_atomic(d / "content.json", json.dumps({"overview": {}, "steps": [], "ai_findings": []},
                                                     ensure_ascii=False, indent=2) + "\n")
     write_atomic(d / "seeds.json", json.dumps(RP.seeds(job, tid, jd, uses_approver(job)),
                                               ensure_ascii=False, indent=2) + "\n")
@@ -3405,24 +4394,169 @@ def cmd_review_page(job_id, tid, again=False):
     ]))
 
 
+# 答えでここが変わったら、文言だけの直しとは扱わない（作るもの・検証のかけ方・ほかのリポとの約束が変わる）
+SHAPE_SECTIONS = re.compile(r"種別|リスク|影響面|回帰の範囲|API|契約|約束")  # 節の見出し（プロダクトで呼び方が違う）
+RESOLVE_ONLY = "resolve は approver の ESCALATE か、レビュアーの CHANGES か、答えの作り直しの周回の上限で止まった job にだけ"
+
+
+def spec_plans(job, version):
+    return sorted((job_dir(job["id"]) / f"spec-v{version}").glob("plan-*.md"))
+
+
+def spec_shape(job, version):
+    """spec の版から文言を除いた形（タスク分割・AC の id・SHAPE_SECTIONS）。"""
+    plans = spec_plans(job, version)
+    tasks, _ = read_tasks(plans)
+    heads = {p.name: [h.strip() for h in re.findall(r"^## (.+)$", p.read_text(), re.M)] for p in plans}
+    return tasks, {p.name: (plan_acs(p), {h: section(p.read_text(), h) for h in heads[p.name] if SHAPE_SECTIONS.search(h)})
+                   for p in plans}
+
+
+def spec_diff(job, old, new):
+    a, b = ({p.name: p.read_text().splitlines() for p in spec_plans(job, v)} for v in (old, new))
+    return "\n".join(line for name in sorted(a.keys() | b.keys())
+                     for line in difflib.unified_diff(a.get(name, []), b.get(name, []), f"spec-v{old}/{name}", f"spec-v{new}/{name}",
+                                                      lineterm="", n=0))
+
+
+def latest_review(job, r):
+    """レビュアー r が最後に書いた判定 (round, 1 行目)。無ければ (0, None)。"""
+    for n in range(job["review_round"], 0, -1):
+        path = job_dir(job["id"]) / "review" / f"round-{n}" / f"review-{r}.md"
+        if path.exists():
+            return n, first_line(path)
+    return 0, None
+
+
+def settle_budget_stop(job):
+    """答えの作り直しが周回の上限で止まった job を、作り直さない形に整える（job を変えるだけ。保存は呼び出し元）。
+    受け付けるのは、今のコードをレビュアー全員が PASS していて、そのあとの答えが plan の文言だけを変えたとき。
+    返り値: (レビューした spec の版, 今の版との差分)。"""
+    how = "作り直すなら feedback"
+    blocked = [tid for tid, t in job["tasks"].items() if t["stage"] == "blocked"]
+    left = [tid for tid in blocked if job["tasks"][tid]["used"] < max_rounds(job)]
+    if not blocked or left:
+        refuse(f"{RESOLVE_ONLY}。周回の上限で止まったのではない（{', '.join(left) or '止まったタスクが無い'}）。{how}")
+    if not pending_tasks(job):
+        refuse(f"反映していない答えが無い（答えで止まったのではない）。{how}")
+    other = [f"{tid} {t['stage']}" for tid, t in job["tasks"].items() if t["stage"] not in ("blocked", "rework", "done")]
+    if other:
+        refuse(f"作っている途中のタスクがある: {', '.join(other)}。{how}")
+    by_answer = with_stacked(job, pending_tasks(job))
+    asked = [tid for tid, t in job["tasks"].items() if t["stage"] == "rework" and (tid not in by_answer or not t["used"])]
+    if asked:  # 予算が 0 に戻っているのは、feedback のあとまだ直していないタスク
+        refuse(f"答えのほかに直すことが残っているタスクがある: {', '.join(asked)}。{how}")
+    checks = first_line(integration_dir(job) / "checks.md") if job.get("integration_round") else None
+    if not is_light(job) and checks != "GATE: PASS":
+        refuse(f"最後の統合の gate が PASS ではない（{checks}）。{how}")
+    recs = (job.get("verified") or {}).get("review") or {}
+    for r in job["reviewers"]:
+        rec, (n, verdict) = recs.get(r), latest_review(job, r)
+        if verdict != "VERDICT: PASS" or not rec or rec["round"] != n:
+            refuse(f"{r} の最後のレビューが PASS ではない（{verdict}）。{how}")
+        if rec["rounds"] != task_rounds(job, fe_only=(r == "ux")):
+            refuse(f"{r} のレビューのあとにコードが変わっている。{how}")
+    for tid, t in job["tasks"].items():
+        checks = round_dir(job, tid) / "checks.md"
+        commit = re.search(r"^COMMIT: (\w+)", checks.read_text(), re.M) if checks.exists() else None
+        if first_line(checks) != "GATE: PASS" or not commit or commit.group(1) != head(t) or not worktree_clean(t):
+            refuse(f"{tid}: gate を通したコミットと今の worktree が違う。{how}")
+    old, new = min(recs[r]["spec"] for r in job["reviewers"]), job["spec_version"]
+    if old == new or spec_shape(job, old) != spec_shape(job, new):
+        refuse(f"spec-v{old} → v{new} で変わったのが plan の文言だけではない"
+               f"（タスク分割・AC の id・種別・リスク・影響面・回帰の範囲・API の契約のどれか）。{how}")
+    for t in job["tasks"].values():
+        t["stage"] = "done"
+        t["answers_seen"] = sorted({*t.get("answers_seen", []), *t.get("pending", [])}, key=id_num)
+        t["pending"] = []
+    accept = (job.get("verified") or {}).get("accept")
+    for rec in [recs[r] for r in job["reviewers"]] + ([accept] if accept and accept["spec"] >= old else []):
+        rec["spec"] = new
+    carry_reviews(job)
+    job["budget_resolved"] = {"round": job["review_round"], "from": old, "to": new}
+    return old, spec_diff(job, old, new)
+
+
 def cmd_resolve(job_id, text):
-    """approver の ESCALATE を人（設計セッション）が決め、作り直しは要らないとしたとき、PR（human-review）へ進める。"""
+    """人（設計セッション）が決め、作り直しは要らないとしたとき、先へ進める。
+    - approver の ESCALATE（needs-human）: PR（human-review）へ
+    - レビュアーの CHANGES（reviewing か、そこから needs-human）: 指摘を見送ったと記録し、approver を通す job は approving、
+      通さない job は PR（human-review）へ。見送りはこの round だけに効く（作り直せば次の round のレビューは通常どおり）
+    - 答えの作り直しが周回の上限で止まった（タスクから needs-human）: 条件は settle_budget_stop。レビューを引き継いで、
+      approver を通す job は approving、通さない job は PR（human-review）へ"""
     job = load(job_id)
     nh = job.get("needs_human") or {}
-    if job["stage"] != "needs-human" or nh.get("from") != "approving":
-        refuse("resolve は approver の ESCALATE で needs-human になった job にだけ（作り直すなら feedback）")
+    stage = job["stage"]
+    from_review = stage == "reviewing" or (stage == "needs-human" and nh.get("from") == "reviewing")
+    from_task = stage == "needs-human" and nh.get("from", "").startswith("task ")
+    if not (from_review or from_task or (stage == "needs-human" and nh.get("from") == "approving")):
+        refuse(f"{RESOLVE_ONLY}（作り直すなら feedback）")
     if not text.strip():
         refuse("人が決めたことが空（stdin で渡す）")
     if changed_plans(job):
         refuse("plan が spec と違う。仕様を変えるなら feedback で作り直す")
-    write_atomic(approve_dir(job) / "human.md", "RESOLVED\n\n## 人が決めたこと\n" + text.strip() + "\n")
     pending = pending_tasks(job)
-    ready_for_approval(job, pending)
+    if from_review:
+        verdicts = review_verdicts(job)
+        missing = [r for r, v in verdicts.items() if v is None]
+        if missing:
+            refuse(f"レビューが揃っていない: {', '.join(missing)}（揃ってから見送るかを決める）")
+        changes = sorted(r for r, v in verdicts.items() if v != "VERDICT: PASS")
+        if not changes:
+            refuse("全員 PASS。見送る指摘が無い（`job next` のとおりに進める）")
+        if lane_breaks(job):
+            refuse(f"軽い道の条件から外れた（{'、'.join(lane_breaks(job))}）。advance building か feedback で作り直し、今の道に戻す")
+        if is_light(job):
+            job["light_review"] = {"round": job["review_round"], "spec": job["spec_version"]}
+        muts = worktree_mutations(job)
+        if muts:
+            refuse(mutation_message(job, muts))
+        job["review_waived"] = {"round": job["review_round"], "reviewers": changes, "at": now()}
+        ready_for_approval(job, pending)  # 拒否されたら保存しない（見送りの記録も残さない）
+        if stage == "reviewing":
+            remember_reviews(job)  # PASS したレビュアーは、作り直しのあとに引き継げるように残す（advance と同じ）
+        write_atomic(review_dir(job) / "human.md",
+                     f"WAIVED: {', '.join(changes)}\n\n## 人が決めたこと\n" + text.strip() + "\n")
+        if needs_approving(job):
+            approve_dir(job).mkdir(parents=True, exist_ok=True)
+            job["stage"] = "approving"
+            msg = f"{stage} → approving（人が {', '.join(changes)} の指摘を見送った: review/round-{job['review_round']}/human.md）"
+            log(job, msg)
+            save(job)
+            print(f"{job_id}: {msg}")
+            return
+        what = f"人が {', '.join(changes)} の指摘を見送った: review/round-{job['review_round']}/human.md"
+    elif from_task:
+        old, diff = settle_budget_stop(job)
+        if lane_breaks(job):
+            refuse(f"軽い道の条件から外れた（{'、'.join(lane_breaks(job))}）。feedback で作り直し、今の道に戻す")
+        if is_light(job):
+            job["light_review"] = {"round": job["review_round"], "spec": job["spec_version"]}
+        ready_for_approval(job, pending_tasks(job))
+        review_dir(job).mkdir(parents=True, exist_ok=True)
+        write_atomic(review_dir(job) / "human.md",
+                     f"RESOLVED: spec-v{old} → v{job['spec_version']} は文言だけ\n\n## 人が決めたこと\n{text.strip()}\n\n"
+                     f"## レビューのあとに変わった仕様\n```diff\n{diff}\n```\n")
+        what = (f"人が作り直さないと決めた。レビューのあとの spec-v{old} → v{job['spec_version']} は文言だけ: "
+                f"review/round-{job['review_round']}/human.md")
+        if needs_approving(job):
+            approve_dir(job).mkdir(parents=True, exist_ok=True)
+            job["stage"] = "approving"
+            msg = f"{stage} → approving（{what}）"
+            log(job, msg)
+            save(job)
+            print(f"{job_id}: {msg}\n{diff}")
+            return
+    else:
+        ready_for_approval(job, pending)
+        write_atomic(approve_dir(job) / "human.md", "RESOLVED\n\n## 人が決めたこと\n" + text.strip() + "\n")
+        what = "人が ESCALATE を決めた: approve/round-N/human.md"
     replied = push_and_open_prs(job)
+    drop_failed_ci(job)
     job["stage"] = "human-review"
-    log(job, "needs-human → human-review（人が ESCALATE を決めた: approve/round-N/human.md）")
+    log(job, f"{stage} → human-review（{what}）")
     save(job)
-    print(f"{job_id}: needs-human → human-review（PR: " + ", ".join(f"{tid} {t['pr']}" for tid, t in job["tasks"].items())
+    print(f"{job_id}: {stage} → human-review（PR: " + ", ".join(f"{tid} {t['pr']}" for tid, t in job["tasks"].items())
           + "".join(f"。{r}" for r in replied) + "）")
 
 
@@ -3459,6 +4593,22 @@ def widened_owned(job, what):
     return added
 
 
+def shelve_review_data(job_id, tids):
+    """作り直しに戻すタスクの review.data.json を review.data.prev.json にどける（#455。組み直すまで古い画面を出さない）。"""
+    jd = job_dir(job_id)
+    for tid in tids:
+        data = RP.page_data(jd, tid)
+        if data.exists():
+            os.replace(data, data.with_name("review.data.prev.json"))
+
+
+def feedback_stage_message(job):
+    if job["stage"] == "done":
+        return (f"done の job には戻せない。コードを直接直さず、不具合のチケットを起票して別の work にする: "
+                f"`/factory-design <不具合のチケット> --kind bugfix --product {product_of(job).name}` → 別のセッションで `/factory run`")
+    return f"feedback は human-review か needs-human の job にだけ（今は {job['stage']}）"
+
+
 def cmd_feedback(job_id, targets, text):
     job = load(job_id)
     msg = apply_feedback(job, targets, text)
@@ -3470,7 +4620,7 @@ def apply_feedback(job, targets, text):
     """人の指摘を feedback-<k>.md にし、タスクを作り直しへ戻す（job を変えるだけ。保存は呼び出し元）。"""
     job_id = job["id"]
     if job["stage"] not in ("human-review", "needs-human"):
-        refuse(f"feedback は human-review か needs-human の job にだけ（今は {job['stage']}）")
+        refuse(feedback_stage_message(job))
     if not text.strip():
         refuse("指摘が空（stdin で渡す）")
     for tid in targets:
@@ -3508,7 +4658,9 @@ def apply_feedback(job, targets, text):
     for tid in targets:
         t = job["tasks"][tid]
         t["stage"] = "rework" if t["worktree"] else "queued"
+        shelve_review_data(job_id, [tid])
         t["used"] = 0  # 人の指摘で周回の予算を戻す（round はディレクトリの通し番号なので戻さない）
+    left = leave_light(job)  # 前の round のレビュアーの SURFACES も見るので、round を進める前に
     job["review_used"] = 0
     job["accept_used"] = 0
     job["review_round"] += 1
@@ -3519,9 +4671,9 @@ def apply_feedback(job, targets, text):
     widened = "、".join(f"{tid} の担当パスに {', '.join(extra)}" for tid, extra in added.items())
     log(job, f"{old} → building（feedback-{k}.md、rework: {', '.join(targets)}"
              + (f"、plan の直しで spec-v{job['spec_version']}" if changed else "")
-             + (f"、{widened}" if widened else "") + "）")
+             + (f"、{widened}" if widened else "") + (f"、{left}" if left else "") + "）")
     return (f"{job_id}: {old} → building（feedback-{k}.md、rework: {', '.join(targets)}"
-            + (f"、{widened} を足した" if widened else "") + "）")
+            + (f"、{widened} を足した" if widened else "") + (f"、{left}" if left else "") + "）")
 
 
 # ---- 人の PR レビューの投稿（pr-review のページ） ----------------------------
@@ -3692,26 +4844,35 @@ def cmd_next(job_id):
                 else:
                     lines.append(f"hold {tid}  # 並列の枠待ち")
         if all(t["stage"] == "done" and not t.get("pending") for t in job["tasks"].values()):
-            lines.append("advance integrating")
+            nxt = after_building(job)
+            if nxt == "human-review" and open_questions(job):
+                lines.append(f"wait answers  # 答えの無い問い: {', '.join(open_questions(job))}。答えが来たら next")
+            else:
+                lines.append(f"advance {nxt}" + (f"  # 軽い道の条件から外れた（{'、'.join(lane_breaks(job))}）。今の道に戻す" if lane_breaks(job)
+                                                 else "  # 軽い道。統合の gate を通さない" if is_light(job) else ""))
+    elif stage in ("integrating", "accepting", "human-review") and pending:
+        if job.get("env"):
+            lines.append(f"env down  # job env {job_id} down。答えで作り直す（{', '.join(pending)}）前に画面を止める")
+        else:
+            lines.append(f"advance building  # 答えで作り直す: {', '.join(pending)}")
     elif stage == "integrating":
         checks = first_line(integration_dir(job) / "checks.md")
         if checks is None:
             lines.append(f"gate integration  # factory/bin/gate {job_id} --integration")
         elif checks == "GATE: PASS":
-            nxt = "accepting" if uses_screen(job) and not accept_carried(job) else "reviewing"
+            nxt = "accepting" if needs_screen(job) else "reviewing"
             if nxt == "accepting" and any(not viewpoints_path(job, p).exists() for p in fe_plans(job)):
                 pass  # 上の wait design-accept を待つ
             else:
                 lines.append(f"advance {nxt}")
         else:
             lines.append("advance needs-human  # 統合で衝突かテストの失敗（タスクの境目の問題。integration/round-N/checks.md）")
-    elif stage == "accepting" and pending:
-        lines.append(("env down  # 先に画面を止める\n" if job.get("env") else "")
-                     + f"advance building  # 答えで作り直す: {', '.join(pending)}")
     elif stage == "accepting":
         result = first_line(accept_dir(job) / "result.md") if accepts(job) else "ACCEPT: PASS"
         regression = first_line(accept_dir(job) / "regression.md") if regresses(job) else "REGRESS: PASS"
         views = ", ".join(str(p) for p in viewpoint_files(job))
+        to_shoot = result == "ACCEPT: PASS" and regression == "REGRESS: PASS" and shoots(job) and not shots_settled(job)
+        shots = shots_status(job) if to_shoot else None
         if result is None:
             if not job.get("env"):
                 lines.append(f"env up  # job env {job_id} up（env アダプタで統合ブランチを起動。数分かかる）")
@@ -3726,8 +4887,21 @@ def cmd_next(job_id):
                 lines.append("wait regress  # 回帰の E2E を流している")
             else:
                 lines.append(f"regress  # factory/bin/gate {job_id} --regression を run_in_background で（{', '.join(job['e2e'])}）")
+        elif to_shoot and shots[0] in ("missing", "invalid"):
+            if not job.get("env"):
+                lines.append(f"env up  # job env {job_id} up（前後のスクリーンショットの画面を起動。数分かかる）")
+            elif not job.get("env_before"):
+                lines.append(f"env before  # job env {job_id} before（変更の前の画面を並べて起動。数分かかる）")
+            elif shots[0] == "invalid":
+                lines.append(f"resume shots  # 撮ったものに直すところがある（job shots-check {job_id}）。出力をそのまま渡して factory-pr-shots を再開")
+            elif str(job["shots_round"]) in job.get("shots_started", {}):
+                lines.append("wait shots  # factory-pr-shots が前後の画面を撮影中")
+            else:
+                lines.append(f"shots {CONFIG['shots_model']}  # job shots-start {job_id} の出力をプロンプトにして factory-pr-shots を起動")
         elif job.get("env"):
             lines.append(f"env down  # job env {job_id} down")
+        elif to_shoot and shots[0] == "blocked":
+            lines.append(f"advance needs-human  # 前後のスクリーンショットを撮れない: {shots[1][0]}")
         elif result == "ACCEPT: PASS" and regression == "REGRESS: PASS":
             lines.append("advance reviewing")
         elif result == "ACCEPT: PASS":
@@ -3737,9 +4911,6 @@ def cmd_next(job_id):
             lines.append("advance building  # NG の AC を担当する FE タスクを rework に")
         else:
             lines.append(f"advance needs-human  # 受け入れテストが {result}（上限か、既存データの変更の許可が要る）")
-    elif stage == "human-review" and pending or (
-            stage == "reviewing" and pending and all(v is not None for v in review_verdicts(job).values())):
-        lines.append(f"advance building  # 答えで作り直す: {', '.join(pending)}")
     elif stage == "reviewing":
         verdicts = review_verdicts(job)
         for r, v in verdicts.items():
@@ -3759,8 +4930,12 @@ def cmd_next(job_id):
         muts = worktree_mutations(job) if all(v is not None for v in verdicts.values()) else []
         if muts:
             lines += [f"# {line}" for line in mutation_message(job, muts).splitlines()]
+        elif all(v is not None for v in verdicts.values()) and pending:
+            lines.append(f"advance building  # 答えで作り直す: {', '.join(pending)}")
         elif all(v is not None for v in verdicts.values()):
-            if all(v == "VERDICT: PASS" for v in verdicts.values()) and open_questions(job):
+            if all(v == "VERDICT: PASS" for v in verdicts.values()) and lane_breaks(job):
+                lines.append(f"advance integrating  # 軽い道の条件から外れた（{'、'.join(lane_breaks(job))}）。今の道に戻す")
+            elif all(v == "VERDICT: PASS" for v in verdicts.values()) and open_questions(job):
                 lines.append(f"wait answers  # 答えの無い問い: {', '.join(open_questions(job))}。答えが来たら next")
             elif all(v == "VERDICT: PASS" for v in verdicts.values()) and needs_approving(job):
                 lines.append("advance approving")
@@ -3770,23 +4945,28 @@ def cmd_next(job_id):
                 lines.append("advance needs-human  # レビューの周回が上限")
             else:
                 lines.append("advance building  # CHANGES の指摘のファイルを担当するタスクを rework に")
-    elif stage == "approving" and pending:
-        lines.append(f"advance building  # 答えで作り直す: {', '.join(pending)}")
     elif stage == "approving":
         decision = first_line(approve_dir(job) / "decision.md")
-        muts = worktree_mutations(job) if decision is not None else []
+        muts = worktree_mutations(job) if decision is not None or pending else []
         if muts:
             lines += [f"# {line}" for line in mutation_message(job, muts).splitlines()]
+        elif pending:
+            lines.append(f"advance building  # 答えで作り直す: {', '.join(pending)}")
         elif decision is None and f"approve@{job['review_round']}" in job.get("agents_started", {}):
             lines.append("wait approve  # approver が判断中")
         elif decision is None:
             lines.append(f"approve {CONFIG['approver_model']}  # job started {job_id} approve のあと factory-approver に approve/round-{job['review_round']}/decision.md を書かせる")
+        elif decision == "APPROVE" and open_questions(job):
+            lines.append(f"wait answers  # 答えの無い問い: {', '.join(open_questions(job))}。答えが来たら next")
         elif decision == "APPROVE":
             lines.append("advance human-review  # push と PR（open）。そのあと人に pr-review で見てもらう")
         else:
             lines.append("advance needs-human  # approver が ESCALATE。decision.md の「人に確かめること」を設計セッションへ")
     elif stage == "human-review":
-        lines += review_page_lines(job)
+        ci = ci_lines(job)
+        lines += ci or review_page_lines(job)  # レビューページは CI が通ってから
+        if open_questions(job):
+            lines.append(f"wait answers  # 答えの無い問い: {', '.join(open_questions(job))}。答えるまで advance done できない")
         for tid, p in untaken_posts(job):
             lines.append(f"wait take-review {tid}  # 人がページから投稿した（{RP.post_summary(p)}）。"
                          f"設計セッションが job take-review {job_id} で反映する（直すなら作り直しへ）")
@@ -3799,7 +4979,8 @@ def cmd_next(job_id):
             later = "".join(f"。済めば次は {x['label']}（{x['command']}）" for x in pending[1:2])
             lines.append(f"wait step before-done  # {s['label']}: 設計セッションが {s['command']} を回す"
                          f"（{STEP_STATE_LABELS[s['state']]}）{later}。全部を job step で記録すると advance done できる")
-        lines.append("wait human  # 人がダッシュボードのレビュー画面で採否・投稿する。OK なら advance done、指摘は feedback")
+        lines.append("wait human  # " + ("人がダッシュボードのレビュー画面で採否・投稿する。OK なら advance done、指摘は feedback" if profile(job)["review_page"]
+                                         else "人が GitHub の PR で見る（軽い道。レビュー画面は作らない）。OK なら advance done、指摘は feedback --from-review <PR の URL>"))
     elif stage == "needs-human":
         lines.append("wait human  # 人の判断待ち。設計セッションで決めて feedback")
     elif stage in ("done", "abandoned") and not job.get("cleaned"):
@@ -3809,10 +4990,12 @@ def cmd_next(job_id):
     print("\n".join(lines))
 
 
-def cost_breakdown(job):
+def cost_breakdown(job, msgs=None):
     """job のメッセージを {"now": 今の試行のサブエージェント, "orchestrator": 今の試行のオーケストレーター,
-    "prior": 同じフォルダで作り直す前の試行} に分ける（目安。中身は factory/lib/costs.py）。"""
-    now, prior = C.split_prior(C.messages(job_dir(job["id"]), CONFIG.get("prices_usd_per_mtok", {})), job.get("created"))
+    "prior": 同じフォルダで作り直す前の試行} に分ける（目安。中身は factory/lib/costs.py）。
+    msgs は costs.messages の結果（無ければ読む）。"""
+    msgs = C.messages(job_dir(job["id"]), CONFIG.get("prices_usd_per_mtok", {})) if msgs is None else msgs
+    now, prior = C.split_prior(msgs, job.get("created"))
     return {"now": [m for m in now if m["agent"] != C.ORCHESTRATOR],
             "orchestrator": [m for m in now if m["agent"] == C.ORCHESTRATOR], "prior": prior}
 
@@ -3828,9 +5011,9 @@ def _sum(msgs):
     return total, by_model, sorted(unknown)
 
 
-def cost_of(job):
+def cost_of(job, msgs=None):
     """今の試行（サブエージェントとオーケストレーター）の (合計, モデルごと, 価格表に無いモデル)。作り直す前の試行は含まない。"""
-    parts = cost_breakdown(job)
+    parts = cost_breakdown(job, msgs)
     return _sum(parts["now"] + parts["orchestrator"])
 
 
@@ -3864,8 +5047,9 @@ def cmd_status(job_id=None):
                 check_job_hash(jid)
             print(f"{jid}  job.json が factory/bin/job の外で書き換えられた（人が repair-hash で受け入れるまで止まる）")
             continue
-        cost = cost_of(job)[0]
-        print(f"{jid}  {job['stage']}  {kind_of(job)}  review round {job['review_round']}  risk {job['risk']}  約 ${cost:.2f}")
+        cost, _, unknown = cost_of(job)
+        print(f"{jid}  {job['stage']}  {kind_of(job)}{'（軽い道）' if is_light(job) else ''}  review round {job['review_round']}  risk {job['risk']}  約 ${cost:.2f}"
+              + (f"（価格表に無いモデルを除く: {', '.join(unknown)}）" if unknown else ""))
         for r in ticket_targets(job):
             print(f"  チケット {r['ticket']}（{r['role']}）: {r['target']} まで" + ("  済み" if r["synced"] else "  未反映"))
         for s in steps_status(job):
@@ -4034,6 +5218,103 @@ def changed_plans(job):
     return out
 
 
+def changed_line_pairs(old, new):
+    """2 つの版の plan で違う行を (節の見出し, 前の行, 後の行) で返す。片方にしか無い行は、無い側を "" にする。"""
+    def lines(text):
+        out, head = [], ""
+        for ln in text.splitlines():
+            if ln.startswith("## "):
+                head = ln[3:].strip()
+            out.append((head, ln))
+        return out
+
+    a, b = lines(old), lines(new)
+    out = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "replace" and i2 - i1 == j2 - j1 and all(x[0] == y[0] for x, y in zip(a[i1:i2], b[j1:j2])):
+            out += [(x[0], x[1], y[1]) for x, y in zip(a[i1:i2], b[j1:j2])]
+        else:
+            out += [(h, ln, "") for h, ln in a[i1:i2]] + [(h, "", ln) for h, ln in b[j1:j2]]
+    return [(h, x, y) for h, x, y in out if x.strip() or y.strip()]
+
+
+def changed_part(old, new):
+    """行の中で変わった所（前後の同じ語を除いた残り）。"""
+    a, b = (re.findall(r"[A-Za-z0-9_-]+|.", ln) for ln in (old, new))
+    n = 0
+    while n < min(len(a), len(b)) and a[n] == b[n]:
+        n += 1
+    m = 0
+    while m < min(len(a), len(b)) - n and a[-1 - m] == b[-1 - m]:
+        m += 1
+    return "".join(a[n:len(a) - m]) + "\n" + "".join(b[n:len(b) - m])
+
+
+def tasks_touched(tasks, old, new):
+    """plan の差分を (触れるタスク, [(触れるか決まらないタスク, 行)]) に分ける。tasks は、その plan のタスク {id: {"ac": [...]}}。
+    決まるのは、AC の行・タスク分割の行・タスク分割の `- <タスク>` で始まる説明だけ。説明の行の変わっていない所に
+    名前の出るほかのタスクは、決まらない側に入れる（1 行が複数のタスクにかかることがある）。"""
+    def named(text):
+        ids = set(re.findall(r"[A-Za-z0-9_-]+", text))
+        return {tid for tid, t in tasks.items() if tid in ids or ids & set(t["ac"])}
+
+    out, unsure = set(), []
+    for head, before, after in changed_line_pairs(old, new):
+        for ln in filter(str.strip, (before, after)):
+            row = re.match(r"\s*\|\s*`?([A-Za-z0-9-]+)`?\s*\|", ln)
+            item = re.match(r"- `?([a-z0-9][a-z0-9-]*)(?![A-Za-z0-9_./-])", ln)  # `server.js` を server の行と読まない
+            if head == "受け入れ条件" and row:
+                one = {tid for tid, t in tasks.items() if row.group(1) in t["ac"]}
+            elif head == "タスク分割" and row:
+                one = {row.group(1)} & set(tasks)
+            elif head == "タスク分割" and item and item.group(1) in tasks:
+                one = {item.group(1)} | named(changed_part(before, after))
+                if named(ln) - one:
+                    unsure.append((named(ln) - one, f"{head}: {ln.strip()}"))
+            else:
+                one = set()
+            if one:
+                out |= one
+            else:
+                unsure.append((set(tasks), f"{head or '見出しの前'}: {ln.strip()}"))
+    return out, unsure
+
+
+def tasks_to_rework(job, changed, asked, rework, keep):
+    """答えで作り直すタスク。asked は問いを出したタスク、changed は中身が違う plan の名前。
+    差分から決まらないタスクは、答える側が --rework か --keep で選ぶまで拒否する（黙って全部を作り直すと、
+    関係のないタスクの手戻りになり、黙って外すと、直し漏れになる）。"""
+    for tid in rework + keep:
+        if tid not in job["tasks"]:
+            refuse(f"タスクが無い: {tid}")
+    work, spec = work_dir(job["id"]), job_dir(job["id"]) / f"spec-v{job['spec_version']}"
+    out, unsure = set(asked) | set(rework), []
+    same_plan = {tid: t for tid, t in job["tasks"].items() if t["plan"] in changed}
+    for plan in changed:
+        tasks = {tid: t for tid, t in same_plan.items() if t["plan"] == plan}
+        hit, rest = tasks_touched(tasks, *(p.read_text() if p.exists() else "" for p in (spec / plan, work / plan)))
+        out |= hit
+        unsure += [(tids, f"{plan}「{ln[:120]}」") for tids, ln in rest]
+    out = with_stacked(job, out)  # 積んだ後続も、起点の新しい中身を取り込み直す（building では task rework が後続を戻さない）
+    # 積まずに依存だけしているタスク（別のリポなど）は、依存先の変更を前提にしているかを行から決められない
+    unsure += [({tid}, f"{tid} が依存する {', '.join(sorted(set(t['deps']) & out))} を作り直す")
+               for tid, t in same_plan.items() if tid not in out and set(t["deps"]) & out]
+    wrong = sorted(set(keep) & out)
+    if wrong:
+        refuse(f"--keep にできない（問いを出した・plan の差分が触れる・作り直すタスクの上に積んでいる・--rework にも挙げた）: {', '.join(wrong)}")
+    # まだ作っていないタスクは新しい spec で作り始めるので、選ばなくてよい
+    settled = out | set(keep) | {tid for tid, t in job["tasks"].items() if t["stage"] == "queued"}
+    left = sorted(set().union(*(tids for tids, _ in unsure)) - settled)
+    lines = [f"  {ln}" for tids, ln in unsure if tids - settled]
+    if left:
+        refuse(f"作り直すかを plan の差分から決められないタスクがある: {', '.join(left)}。"
+               "タスクごとに `--rework <タスク>`（この変更で直すものがある）か `--keep <タスク>`（無い）を付けて打ち直す。"
+               "決められなかった理由:\n" + "\n".join(lines[:10]) + (f"\n  ほか {len(lines) - 10} 行" if len(lines) > 10 else ""))
+    return out
+
+
 def append_spec_change(job, qids, summary):
     path = product_of(job).design_docs / ticket_of(job) / "spec-changes.md"
     if not path.exists():
@@ -4058,6 +5339,8 @@ def _append_spec_change(path, job, qids, summary):
             values.append(one_line(summary))
         elif col == "根拠":
             values.append(f"{', '.join(qids)}（factory {job['id']}）")
+        elif col == "work":
+            values.append(parse_job_id(job["id"])[2])
         elif col == "plan":
             values.append("済")
         else:
@@ -4069,7 +5352,7 @@ def _append_spec_change(path, job, qids, summary):
     return "spec-changes.md に記録した（plan 以外の文書は「未」。反映したら直す）"
 
 
-def cmd_answer(job_id, qids, matches, text):
+def cmd_answer(job_id, qids, matches, text, rework=(), keep=()):
     job = load(job_id)
     if job["stage"] in ("done", "abandoned"):
         refuse(f"{job['stage']} の job には答えられない")
@@ -4086,11 +5369,14 @@ def cmd_answer(job_id, qids, matches, text):
         refuse(f"仮決定どおり（--matches）なのに plan が変わっている: {', '.join(changed)}")
     if not matches and not changed:
         refuse("仮決定と違う答えなら、先に work の plan を直す（仮決定どおりなら --matches）")
+    if matches and (rework or keep):
+        refuse("仮決定どおり（--matches）なら作り直さないので、--rework・--keep は付けない")
     added = widened_owned(job, "答え") if changed else {}
     for tid, extra in added.items():
         job["tasks"][tid]["owned"] += extra  # 保存は下でまとめて（拒否されたら保存されない）
 
     ledger_rows(job, qids)  # 台帳の行を書き換えられるか、何も書く前に確かめる
+    affected = tasks_to_rework(job, changed, [qs[qid]["task"] for qid in qids], list(rework), list(keep))  # spec の版を上げる前に比べる
 
     jd = job_dir(job_id)
     answers = job.setdefault("answers", {})
@@ -4114,11 +5400,9 @@ def cmd_answer(job_id, qids, matches, text):
         f"{header}\nQUESTIONS: {', '.join(qids)}\nMATCHES-PROVISIONAL: {'yes' if matches else 'no'}\n"
         f"CHANGED: {', '.join(changed) or 'なし'}\n\n## 答え\n{text.strip()}\n")
     ledger_decide(job, qids, f"{aid}: {summary}")
-    affected = set()
     for qid in qids:
         qs[qid]["status"] = "ANSWERED"
         qs[qid]["answer"] = aid
-        affected.add(qs[qid]["task"])
     # FE の plan が変わったら、受け入れ観点を作り直す（古いものは退けて残す）
     for plan in changed:
         if plan in fe_plans(job):
@@ -4126,10 +5410,11 @@ def cmd_answer(job_id, qids, matches, text):
             if old_vp.exists():
                 old_vp.rename(old_vp.with_name(f"{old_vp.name}.spec-v{job['spec_version'] - 1}"))
             job.get("accept_design", {}).pop(plan, None)
-    # plan が変わったタスクも作り直しの対象（問いを出していなくても）
-    affected |= {tid for tid, t in job["tasks"].items() if t["plan"] in changed}
+    kept = sorted({tid for tid, t in job["tasks"].items() if t["plan"] in changed and t["stage"] != "queued"} - affected)
     answers[aid] = {"questions": qids, "spec_version": job["spec_version"], "matches": matches,
                     "changed": changed, "tasks": sorted(affected), "at": now()}
+    if kept:
+        answers[aid]["kept"] = kept  # plan は変わったが作り直さなかったタスク（あとから直し漏れを追えるように）
     if os.environ.get("FACTORY_ANSWER_BY"):
         answers[aid]["by"] = os.environ["FACTORY_ANSWER_BY"]  # ダッシュボードの答えは、設計セッションの job watch が知らせる
     if not matches:
@@ -4138,14 +5423,18 @@ def cmd_answer(job_id, qids, matches, text):
             if t["stage"] in ("queued",):
                 continue  # まだ作っていないので、新しい spec の版で作り始める
             t.setdefault("pending", []).append(aid)
+    # レビュー中は顔ぶれを変えない（作り直すコードに、増えたレビュアーを起動しない）。揃って advance building するときに戻す
+    left = leave_light(job) if changed and job["stage"] != "reviewing" else ""
     widened = "、".join(f"{tid} の担当パスに {', '.join(extra)}" for tid, extra in added.items())
     log(job, f"answer {aid}（{', '.join(qids)}、{'仮決定どおり' if matches else '作り直し: ' + ', '.join(sorted(affected))}"
-             + (f"、{widened}" if widened else "") + "）")
+             + (f"、作り直さない: {', '.join(kept)}" if kept else "")
+             + (f"、{widened}" if widened else "") + (f"、{left}" if left else "") + "）")
     save(job)
     note = append_spec_change(job, qids, summary) if changed else ""
     print(f"{aid}: {', '.join(qids)} に答えた（spec-v{job['spec_version']}）。"
           + ("仮決定どおり。作り直しなし" if matches else f"作り直すタスク: {', '.join(sorted(affected))}")
-          + (f"。{note}" if note else ""))
+          + (f"。作り直さないタスク: {', '.join(kept)}" if kept else "")
+          + (f"。{left}" if left else "") + (f"。{note}" if note else ""))
 
 
 def cmd_reply(job_id, qid, text):
@@ -4188,9 +5477,7 @@ def cmd_inbox(job_id, tid):
         lead = ("あなたのタスクに関係する答え。仮決定と違うので直す" if mine
                 else "仮決定どおりの答え（直さなくてよい）" if a["matches"] else "ほかのタスクへの答え（参考）")
         out.append(f"### {aid}（{lead}。spec は spec-v{a['spec_version']} を読む）\n{body}")
-        seen.append(aid)
-        if aid in t.get("pending", []):
-            t["pending"].remove(aid)
+        seen.append(aid)  # 渡したことだけ残す。pending は、gate が build.md に反映の記録を確かめて外す（#435）
     log(job, f"inbox {tid}: {', '.join(new)}")
     save(job)
     print(f"設計セッションから答えが届いた（job {job_id}、タスク {tid}）。build.md の「## 仮決定」と「## Log」に反映を書く。\n\n"
@@ -4205,6 +5492,27 @@ def all_job_ids():
 
 
 TICKET_WATCH_INTERVAL = 600  # job watch が done の job の PR を gh で見る間隔（秒）
+# 設計セッションが手を動かす知らせ（POSTED・REPLY・REVIEW-OK）が、知らせたあとも片付かないときに知らせ直す間隔と回数。
+# 知らせた時点で .notified に既読と書くので、受け取ったセッションが取りこぼすと二度と届かなかった（#249）
+REMIND_INTERVAL = int(os.environ.get("FACTORY_REMIND_INTERVAL", "1800"))  # テストで縮める
+REMIND_MAX = 3
+
+
+def register_watcher(jd):
+    """設計セッションが張った見張りを questions/.watcher.json に残す。Stop hook（scripts/harness/watch-guard.py）が、
+    張ったセッションの見張りが死んでいたら止まらせずに張り直させる元（#249）。"""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        return
+    write_atomic(jd / "questions" / ".watcher.json",
+                 json.dumps({"pid": os.getpid(), "session_id": sid, "at": now()}, ensure_ascii=False) + "\n")
+
+
+def load_pending(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 def cmd_watch(once, until_event=False, only=None):
@@ -4222,6 +5530,9 @@ def cmd_watch(once, until_event=False, only=None):
 
     if only is not None and only not in all_job_ids():
         refuse(f"job が無い: {only}")
+    if only is not None and not once:
+        (job_dir(only) / "questions").mkdir(exist_ok=True)
+        register_watcher(job_dir(only))
     while True:
         for jid in ([only] if only else all_job_ids()):
             jd = job_dir(jid)
@@ -4229,6 +5540,9 @@ def cmd_watch(once, until_event=False, only=None):
             notified_path.parent.mkdir(exist_ok=True)
             notified = set(notified_path.read_text().split()) if notified_path.exists() else set()
             job = json.loads((jd / "job.json").read_text())
+            # 設計セッションが手を動かす知らせ（片付くまで、REMIND_INTERVAL ごとに REMIND_MAX 回まで知らせ直す）
+            pending_path = jd / "questions" / ".pending.json"
+            pending, actionable = load_pending(pending_path), {}
             tampered = tampered_hash(jid)
             if tampered and f"tampered:{tampered}" not in notified:
                 emit(f"{jid} TAMPERED: job.json が factory/bin/job の外で書き換えられた。中身を確かめ、端末で "
@@ -4244,13 +5558,16 @@ def cmd_watch(once, until_event=False, only=None):
             replies = [f"reply:{qid}#{job['questions'][qid]['reply']['n']}" for qid in open_questions(job)
                        if job["questions"][qid].get("reply")]
             for key in replies:
-                if key in notified:
-                    continue
                 qid = key.split(":", 1)[1].split("#", 1)[0]
-                emit(f"{jid} {qid} REPLY（plan を直して job answer）: "
-                      f"{one_line(job['questions'][qid]['reply']['summary'])[:160]}")
-                with open(notified_path, "a") as f:
-                    f.write(key + "\n")
+                if job.get("stage") in ("done", "abandoned"):  # 終わった job は答えられないので、知らせ直さない
+                    if key not in notified:
+                        emit(f"{jid} {qid} REPLY（plan を直して job answer）: "
+                             f"{one_line(job['questions'][qid]['reply']['summary'])[:160]}")
+                        with open(notified_path, "a") as f:
+                            f.write(key + "\n")
+                    continue
+                actionable[key] = (f"{jid} {qid} REPLY（plan を直して job answer）: "
+                                   f"{one_line(job['questions'][qid]['reply']['summary'])[:160]}")
             if job.get("stage") not in ("done", "abandoned"):
                 job.setdefault("id", jid)
                 how = (f"job take-review {jid} で反映" if job.get("stage") == "human-review"
@@ -4258,21 +5575,39 @@ def cmd_watch(once, until_event=False, only=None):
                 for tid, p in untaken_posts(job):
                     # 作り直し中に届いた投稿は、human-review に戻ったときにもう一度知らせる
                     key = f"post:{tid}:{RP.post_key(p)}" + ("#human-review" if job.get("stage") == "human-review" else "")
-                    if key in notified:
-                        continue
-                    emit(f"{jid} {tid} POSTED {RP.post_summary(p)}: {p.get('url') or ''}（{how}）")
-                    with open(notified_path, "a") as f:
-                        f.write(key + "\n")
+                    line = f"{jid} {tid} POSTED {RP.post_summary(p)}: {p.get('url') or ''}（{how}）"
+                    if job.get("stage") == "human-review":
+                        actionable[key] = line  # 作り直し中は反映できないので、知らせ直さない
+                    elif key not in notified:
+                        emit(line)
+                        with open(notified_path, "a") as f:
+                            f.write(key + "\n")
             step = before_done_waiting(job)
             if step and step["state"] != "running":
                 # round ごとに 1 回。作り直すと review_round が上がるので、OK になり直したらもう一度知らせる
                 # （同じ round で OK を足しても知らせ直さない。もう回している工程は知らせない）
                 # 工程に並べた 2 つ目からは skill ごとに知らせる（前の skill を済ませると次が届く）
                 key = f"review-ok@{job['review_round']}" + ("" if step["key"] == step["name"] else f":{step['skill']}")
+                actionable[key] = f"{jid} REVIEW-OK（before-done: {step['label']}）: {step['command']} を回す"
+            at = time.time()
+            for key, line in actionable.items():
                 if key not in notified:
-                    emit(f"{jid} REVIEW-OK（before-done: {step['label']}）: {step['command']} を回す")
+                    emit(line)
                     with open(notified_path, "a") as f:
                         f.write(key + "\n")
+                    pending[key] = {"at": at, "n": 0}
+                elif key not in pending:
+                    pending[key] = {"at": at, "n": 0}  # 前の版やほかの見張りが知らせたもの。ここから数える
+                elif pending[key]["n"] < REMIND_MAX and at - pending[key]["at"] >= REMIND_INTERVAL:
+                    minutes = int((at - pending[key]["at"]) // 60)
+                    emit(f"{jid} REMIND（{minutes} 分前に知らせて、まだ片付いていない）: {line}")
+                    pending[key] = {"at": at, "n": pending[key]["n"] + 1}
+            pending = {k: v for k, v in pending.items() if k in actionable}  # 片付いたものは忘れる
+            if pending != load_pending(pending_path):
+                if pending:
+                    write_atomic(pending_path, json.dumps(pending) + "\n")
+                else:
+                    pending_path.unlink(missing_ok=True)
             # ダッシュボードで「仮決定どおり」と答えたもの。設計セッション以外が答えたので、job を進める人がまだ知らない
             for aid, a in sorted(job.get("answers", {}).items(), key=lambda x: id_num(x[0])):
                 key = f"answer:{aid}"
@@ -4348,7 +5683,7 @@ def main(argv):
             reason = sys.stdin.read() if argv[3] == "blocked" and not sys.stdin.isatty() else None
             cmd_task(argv[1], argv[2], argv[3], reason)
         elif len(argv) == 3 and argv[0] == "advance":
-            reason = sys.stdin.read() if argv[2] == "needs-human" and not sys.stdin.isatty() else None
+            reason = sys.stdin.read() if argv[2] in ("needs-human", "done") and not sys.stdin.isatty() else None
             cmd_advance(argv[1], argv[2], reason)
         elif len(argv) >= 2 and argv[0] == "feedback" and "--from-review" in argv:
             i = argv.index("--from-review")
@@ -4378,6 +5713,12 @@ def main(argv):
             cmd_resolve(argv[1], sys.stdin.read())
         elif argv[:1] == ["accept-start"] and len(argv) in (2, 3) and argv[2:] in ([], ["--again"]):
             cmd_accept_start(argv[1], again=argv[2:] == ["--again"])
+        elif argv[:1] == ["shots-start"] and len(argv) in (2, 3) and argv[2:] in ([], ["--again"]):
+            cmd_shots_start(argv[1], again=argv[2:] == ["--again"])
+        elif len(argv) == 2 and argv[0] == "shots-check":
+            cmd_shots_check(argv[1])
+        elif len(argv) == 2 and argv[0] == "shots-skip":
+            cmd_shots_skip(argv[1], sys.stdin.read())
         elif len(argv) == 3 and argv[0] == "env":
             cmd_env(argv[1], argv[2])
         elif len(argv) == 2 and argv[0] == "cost":
@@ -4385,8 +5726,15 @@ def main(argv):
         elif len(argv) == 3 and argv[0] == "ask":
             cmd_ask(argv[1], argv[2])
         elif len(argv) >= 3 and argv[0] == "answer":
-            qids = [a for a in argv[2:] if a != "--matches"]
-            cmd_answer(argv[1], qids, "--matches" in argv[2:], sys.stdin.read())
+            rest, picks = [a for a in argv[2:] if a != "--matches"], {"--rework": [], "--keep": []}
+            for flag, tids in picks.items():
+                while flag in rest:
+                    i = rest.index(flag)
+                    if i + 1 >= len(rest) or rest[i + 1].startswith("--"):
+                        refuse(f"{flag} のあとにタスクの id を書く")
+                    tids.append(rest[i + 1])
+                    del rest[i:i + 2]
+            cmd_answer(argv[1], rest, "--matches" in argv[2:], sys.stdin.read(), picks["--rework"], picks["--keep"])
         elif len(argv) == 3 and argv[0] == "reply":
             cmd_reply(argv[1], argv[2], sys.stdin.read())
         elif len(argv) == 3 and argv[0] == "inbox":
@@ -4405,9 +5753,11 @@ def main(argv):
         elif len(argv) == 2 and argv[0] == "repair-hash":
             cmd_repair_hash(argv[1])
         elif argv[:1] == ["requirement"] and len(argv) >= 2:
-            cmd_requirement(argv[1], argv[2:], sys.stdin.read() if argv[2:] == ["--none"] else "")
+            cmd_requirement(argv[1], argv[2:], sys.stdin.read() if argv[-1:] == ["--none"] else "")
         elif argv[:1] == ["design-record"] and len(argv) in (2, 3, 4):
             cmd_design_record(argv[1], *argv[2:], body=sys.stdin.read() if len(argv) == 4 else "")
+        elif len(argv) == 2 and argv[0] == "ci":
+            sys.exit(cmd_ci(argv[1]))
         elif argv[:1] == ["review-page"] and len(argv) in (3, 4) and argv[3:] in ([], ["--again"]):
             cmd_review_page(argv[1], argv[2], again=argv[3:] == ["--again"])
         elif argv[:1] == ["step"] and (len(argv) == 4 or (len(argv) == 6 and argv[4] == "--skill")):

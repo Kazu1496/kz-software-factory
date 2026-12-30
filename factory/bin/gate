@@ -21,7 +21,7 @@
   - テスト先行（red_first のリポ）: 本番コードを変える最初のコミットより前に、テストだけのコミットがある
   - AC とテストの対応（trace_ac のリポ）: build.md の「## テスト対応表」と、タスクが担当する AC を trace-ac.py で照合
   - リポのチェック: ワークスペース側のパックの checks/<repo>.sh（ブランチ側で書き換えて通せない）
-    種別のテストの範囲を FACTORY_TEST_SCOPE（related / affected / full）で渡す。人が `job known-failure` で記録した
+    種別のテストの範囲を FACTORY_TEST_SCOPE（related / importers / affected / full）で渡す。人が `job known-failure` で記録した
     既知の失敗（起点の既存の不具合）を FACTORY_KNOWN_FAILURES で渡す
   - テストを変えない（refactor）: 起点にある既存のテストを変えていない・消していない（build.md の「## テストの変更」に挙げたものは通す）
   - プロパティベーステスト（refactor 以外）: 影響面がパックの pbt_surfaces に当たり、本番コードを変えたタスクで、足したテストに
@@ -41,6 +41,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 WORKSPACE = Path(__file__).resolve().parents[2]
@@ -67,6 +69,32 @@ def git(worktree, *args):
     if res.returncode != 0:
         raise GitError(f"`git {' '.join(args)}` が失敗: {res.stderr.strip()}")
     return res.stdout
+
+
+@contextmanager
+def running_mark(out_dir, kind, task=None):
+    """流している間だけ out_dir/running.json（pid・started_at・kind: task / integration / regression）を置く。
+    ダッシュボードが「gate 実行中」と「途中で止まった」（pid が死んでいて残っている）を出す元（#383）。
+    PASS・FAIL・例外のどれでも消す。"""
+    mark = Path(out_dir) / "running.json"
+    mark.write_text(json.dumps({"pid": os.getpid(), "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                                "kind": kind, "task": task}, ensure_ascii=False))
+    try:
+        yield
+    finally:
+        mark.unlink(missing_ok=True)
+
+
+def run_checks(cmd, cwd, env, log_path, header=""):
+    """チェックを流し、出力を log_path に書きながら進める（ダッシュボードが途中のログを出す）。(終了コード, 出力) を返す。"""
+    with open(log_path, "a") as f:
+        f.write(header)
+        f.flush()
+        start = f.tell()
+        code = subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, env={**env, "PYTHONUNBUFFERED": "1"}).returncode
+    with open(log_path, "rb") as f:
+        f.seek(start)
+        return code, f.read().decode(errors="replace")
 
 
 def section(text, heading):
@@ -185,7 +213,7 @@ def test_modules(mapping):
 
 
 def checks_env(scope, skip_lint=False, changed=None):
-    """checks/<repo>.sh に渡す環境変数。FACTORY_TEST_SCOPE: related（渡したテストだけ）/ affected（変えたファイルに関係する
+    """checks/<repo>.sh に渡す環境変数。FACTORY_TEST_SCOPE: related（渡したテストだけ）/ importers（渡したテストと、変えたモジュールを参照するテスト）/ affected（変えたファイルに関係する
     テスト）/ full（リポ全体）。FACTORY_SKIP_LINT=1: lint・型を飛ばしてテストだけ。FACTORY_CHANGED_FILES: 変えたファイル
     （改行区切り。起点に切り替えて流すときは git diff で取れないので渡す）。範囲を選べないリポのチェックは無視してよい。"""
     env = {**os.environ, "FACTORY_TEST_SCOPE": scope}
@@ -325,28 +353,28 @@ def regression(job_id, prod, jd, job):
     scenarios = job.get("e2e") or die("回帰の E2E のシナリオが無い（plan の「## 回帰の範囲」の E2E:）")
     out_dir = jd / "acceptance" / f"round-{job['accept_round']}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    mark = out_dir / "regression.running"
-    mark.write_text(f"{os.getpid()}\n")
-    try:
-        start = time.monotonic()
-        res = subprocess.run(["sh", script, str(out_dir / "env.md"), str(out_dir / "regression"), *scenarios],
-                             capture_output=True, text=True, errors="replace")
-        seconds = int(time.monotonic() - start)
-        log = res.stdout + res.stderr
-        (out_dir / "regression.log").write_text(log)
-        if res.returncode == 2:  # 前提が無い（シナリオのリポ・.env のひな形・npm ci）。結果は書かない
-            die(f"regression-e2e アダプタの前提が無い: {res.stderr.strip()[-500:]}")
-        verdict = "PASS" if res.returncode == 0 else "FAIL"
-        failed = [ln.split("=", 1)[1] for ln in res.stdout.splitlines() if ln.startswith("failed=")]
-        tail = "\n".join(log.rstrip().splitlines()[-TAIL:])
-        (out_dir / "regression.md").write_text(
-            f"REGRESS: {verdict}\n\n## Summary\n- シナリオ {len(scenarios)} 件を流した（{seconds} 秒、exit {res.returncode}）\n"
-            + "".join(f"- 落ちた: {f}\n" for f in failed)
-            + ("- 落ちたシナリオは、作り直すか、既存の不具合・不安定として回帰の範囲から外すかを人が決める\n" if verdict == "FAIL" else "")
-            + "\n## シナリオ\n" + "".join(f"- {s}\n" for s in scenarios)
-            + f"\n## regression.log の最後の {TAIL} 行\n\n```\n{tail}\n```\n")
-    finally:
-        mark.unlink(missing_ok=True)
+    with running_mark(out_dir, "regression"):
+        run_regression(job_id, jd, job, script, scenarios, out_dir)
+
+
+def run_regression(job_id, jd, job, script, scenarios, out_dir):
+    start = time.monotonic()
+    res = subprocess.run(["sh", script, str(out_dir / "env.md"), str(out_dir / "regression"), *scenarios],
+                         capture_output=True, text=True, errors="replace")
+    seconds = int(time.monotonic() - start)
+    log = res.stdout + res.stderr
+    (out_dir / "regression.log").write_text(log)
+    if res.returncode == 2:  # 前提が無い（シナリオのリポ・.env のひな形・npm ci）。結果は書かない
+        die(f"regression-e2e アダプタの前提が無い: {res.stderr.strip()[-500:]}")
+    verdict = "PASS" if res.returncode == 0 else "FAIL"
+    failed = [ln.split("=", 1)[1] for ln in res.stdout.splitlines() if ln.startswith("failed=")]
+    tail = "\n".join(log.rstrip().splitlines()[-TAIL:])
+    (out_dir / "regression.md").write_text(
+        f"REGRESS: {verdict}\n\n## Summary\n- シナリオ {len(scenarios)} 件を流した（{seconds} 秒、exit {res.returncode}）\n"
+        + "".join(f"- 落ちた: {f}\n" for f in failed)
+        + ("- 落ちたシナリオは、作り直すか、既存の不具合・不安定として回帰の範囲から外すかを人が決める\n" if verdict == "FAIL" else "")
+        + "\n## シナリオ\n" + "".join(f"- {s}\n" for s in scenarios)
+        + f"\n## regression.log の最後の {TAIL} 行\n\n```\n{tail}\n```\n")
     print(f"REGRESS: {verdict}（{job_id} 受け入れ round {job['accept_round']}" + (f": 落ちた {', '.join(failed)}" if failed else "") + "）")
     sys.exit(0 if verdict == "PASS" else 1)
 
@@ -373,7 +401,13 @@ def integration(job_id, prod, jd, job):
     integ = job.get("integration") or die("統合の worktree が無い（advance integrating で作る）")
     out_dir = jd / "integration" / f"round-{job['integration_round']}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    problems, sections, logs = [], [], []
+    with running_mark(out_dir, "integration"):
+        run_integration(job_id, prod, jd, job, integ, out_dir)
+
+
+def run_integration(job_id, prod, jd, job, integ, out_dir):
+    problems, sections = [], []
+    (out_dir / "checks.log").write_text("")
     for repo, wt in sorted(integ["worktrees"].items()):
         tasks = [tid for tid in topo(job) if job["tasks"][tid]["repo"] == repo]
         base = (integ.get("bases") or {}).get(repo) or next(  # bases が無いのは、これを足す前に統合を始めた job
@@ -413,19 +447,15 @@ def integration(job_id, prod, jd, job):
                 modules += test_modules(section(build.read_text(), "テスト対応表") if build.exists() else "")
         start = time.monotonic()
         scope = K.of_job(job, prod)["test_scope"]["integration"]
-        res = subprocess.run(["sh", prod.checks_dir / f"{repo}.sh", base,
-                              (integ.get("test_db") or "") if prod.flag(repo, "test_db") else "",
-                              *sorted(set(modules))], cwd=wt, capture_output=True, text=True, errors="replace",
-                             env=checks_env(scope))
+        code, log = run_checks(["sh", prod.checks_dir / f"{repo}.sh", base,
+                                (integ.get("test_db") or "") if prod.flag(repo, "test_db") else "", *sorted(set(modules))],
+                               wt, checks_env(scope), out_dir / "checks.log", header=f"===== {repo}\n")
         seconds = int(time.monotonic() - start)
-        log = res.stdout + res.stderr
-        logs.append(f"===== {repo}\n{log}")
-        if res.returncode != 0:
-            problems.append(f"{repo}: checks/{repo}.sh が exit {res.returncode}")
+        if code != 0:
+            problems.append(f"{repo}: checks/{repo}.sh が exit {code}")
         tail = "\n".join(log.rstrip().splitlines()[-TAIL:])
         sections.append(f"## {repo}\n取り込んだタスク: {', '.join(merged)}（起点 {base}、HEAD {git(wt, 'rev-parse', 'HEAD').strip()[:7]}）\n\n"
-                        f"checks/{repo}.sh: exit {res.returncode}（{seconds} 秒、テストモジュール {len(set(modules))} 個、範囲 {scope}）\n\n```\n{tail}\n```")
-    (out_dir / "checks.log").write_text("\n".join(logs))
+                        f"checks/{repo}.sh: exit {code}（{seconds} 秒、テストモジュール {len(set(modules))} 個、範囲 {scope}）\n\n```\n{tail}\n```")
     verdict = "FAIL" if problems else "PASS"
     summary = problems or [f"{', '.join(sorted(integ['worktrees']))} を統合し、チェックが通った"]
     (out_dir / "checks.md").write_text(
@@ -462,7 +492,8 @@ def main(argv):
     round_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        run_gate(job_id, prod, jd, tid, job, t, repo_conf, wt, base, round_dir)
+        with running_mark(round_dir, "task", tid):
+            run_gate(job_id, prod, jd, tid, job, t, repo_conf, wt, base, round_dir)
     except GitError as e:
         (round_dir / "checks.md").write_text(
             f"GATE: FAIL\nCOMMIT: unknown\n\n## Summary\n- git の操作が失敗した: {e}\n")
@@ -556,15 +587,14 @@ def run_gate(job_id, prod, jd, tid, job, t, repo_conf, wt, base, round_dir):
         sections.append("## 起点との比較\n" + text)
 
     start = time.monotonic()
-    res = subprocess.run(["sh", prod.checks_dir / f"{t['repo']}.sh", base, t["test_db"] or "", *modules],
-                         cwd=wt, capture_output=True, text=True, errors="replace", env=checks_env(scope))
+    (round_dir / "checks.log").write_text("")
+    code, log = run_checks(["sh", prod.checks_dir / f"{t['repo']}.sh", base, t["test_db"] or "", *modules],
+                           wt, checks_env(scope), round_dir / "checks.log")
     seconds = int(time.monotonic() - start)
-    log = res.stdout + res.stderr
-    (round_dir / "checks.log").write_text(log)
-    if res.returncode != 0:
-        problems.append(f"checks/{t['repo']}.sh が exit {res.returncode}")
+    if code != 0:
+        problems.append(f"checks/{t['repo']}.sh が exit {code}")
     tail = "\n".join(log.rstrip().splitlines()[-TAIL:])
-    sections.append(f"## checks/{t['repo']}.sh\nexit {res.returncode}（{seconds} 秒）。checks.log の最後の {TAIL} 行:\n\n```\n{tail}\n```")
+    sections.append(f"## checks/{t['repo']}.sh\nexit {code}（{seconds} 秒）。checks.log の最後の {TAIL} 行:\n\n```\n{tail}\n```")
 
     verdict = "FAIL" if problems else "PASS"
     if verdict == "FAIL":

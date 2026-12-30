@@ -149,12 +149,40 @@ class Supervisor:
         require(result.splitlines()[0] == 'STATUS: READY', result[:200])
         self.jobcmd('task', tid, 'gate')
 
+    def capture_shots(self, action):
+        require(self.network, 'Use --worker-network for browser screenshots')
+        # Workers run synchronously. A missing manifest would leave auto at "wait shots"
+        # even though the worker exited. Check each result here, including retries.
+        def capture(*args, feedback=''):
+            brief = self.jobcmd('shots-start', *args)
+            if feedback:
+                brief += '\n' + feedback
+            if self.browser:
+                brief += f' Playwright ES module: {self.browser}.'
+            self.worker('factory-pr-shots', brief, action, browser=True)
+
+        if action != 'resume shots':
+            capture()
+        for attempt in range(3):
+            try:
+                self.jobcmd('shots-check', stderr=subprocess.STDOUT)
+                return  # auto handles valid and explicitly blocked manifests.
+            except subprocess.CalledProcessError as error:
+                if error.returncode != 1:
+                    raise
+                if attempt == 2:
+                    self.jobcmd('advance', 'needs-human', input=error.output)
+                    raise ValueError(error.output) from error
+                capture('--again', feedback=error.output)
+
     def dispatch(self, action):
         verb, *args = action.split()
         state = self.state()
         prefix = f"Job: {self.job}. Job folder: {self.folder}/."
         spec = f"Spec: v{state['spec_version']}."
-        if verb in ('start', 'rebuild', 'resume'):
+        if verb == 'shots' or (action == 'resume shots' and state['stage'] == 'accepting'):
+            self.capture_shots(action)
+        elif verb in ('start', 'rebuild', 'resume'):
             self.build(verb, args[0])
         elif verb == 'design-accept':
             out = self.jobcmd('design-accept', args[0])
@@ -165,10 +193,28 @@ class Supervisor:
             self.jobcmd('advance', 'accepting')
         elif action == 'env up':
             print(self.jobcmd('env', 'up'), flush=True)
+        elif action == 'env before':
+            try:
+                print(self.jobcmd('env', 'before', stderr=subprocess.STDOUT), flush=True)
+            except subprocess.CalledProcessError as error:
+                if error.returncode == 1:
+                    self.jobcmd('advance', 'needs-human', input=error.output)
+                raise
+        elif action == 'regress':
+            require(self.network, 'Use --worker-network for browser regression')
+            try:
+                print(execute([BIN / 'gate', self.job, '--regression'], stderr=subprocess.STDOUT), flush=True)
+            except subprocess.CalledProcessError as error:
+                # A failed scenario writes regression.md for auto. Missing prerequisites do not.
+                if error.returncode == 2:
+                    self.jobcmd('advance', 'needs-human', input=error.output)
+                if error.returncode != 1:
+                    raise
+                print(error.output, flush=True)
         elif action == 'accept':
             require(self.network, 'Use --worker-network for browser acceptance')
             out = self.jobcmd('accept-start')
-            plans = list(state['accept_design'])
+            plans = list(state.get('accept_design', {}))
             brief = (f"{prefix} Accept round: {state['accept_round']}. 出力先: {out}/. {spec} "
                      f"Read {out}/env.md and current feedback. Plans: {plans}. "
                      f"Viewpoints: {sorted(str(p) for p in (self.folder/'acceptance').glob('viewpoints-*.md'))}. "
@@ -210,8 +256,8 @@ class Supervisor:
                     raise ValueError(report)
                 actions = [line for line in lines if line and
                            (line.split()[0] in ('design-accept', 'start', 'rebuild', 'resume',
-                                                'review', 'attack', 'approve', 'accept')
-                            or line in ('advance accepting', 'env up'))]
+                                                'review', 'attack', 'approve', 'accept', 'shots')
+                            or line in ('advance accepting', 'env up', 'env before', 'regress'))]
                 require(actions, 'Manual decision or unsupported step: ' + report)
                 selected = self.choose(actions, report)
                 with ThreadPoolExecutor(max_workers=4) as pool:

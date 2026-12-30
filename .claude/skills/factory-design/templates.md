@@ -122,6 +122,16 @@ plan が当てにする既存の事実を、確かめた場所つきで書く。
 
 `## 種別` は `feature` / `bugfix` / `refactor` のどれか 1 語（無ければ feature）。job の plan はすべて同じ種別にする（混ざるなら work を分ける）。種別ごとの投資（受け入れテスト・回帰のテストの範囲・レビュー・approver・周回）は `factory/config.json` の `kinds` が決める（設計: `notes/harness/design-docs/factory/task-kinds.md`）。設計ゲートは種別ごとに次の節を確かめる。
 
+### 軽い道（任意。どの種別でも）
+
+```markdown
+## 道
+
+light
+```
+
+人が選んだときだけ書く。無ければ `standard`（今の道）。job の plan はすべて同じにする。条件は SKILL.md「タスクの種別を決める」の軽い道。
+
 ### bugfix の plan
 
 ```markdown

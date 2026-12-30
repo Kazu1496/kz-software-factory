@@ -10,7 +10,7 @@
 | rework    | PR レビュー（human-review）で人が作り直しを指示した      | heavy | human-review              |
 
 wait_sec は人を待った時間（問い: 出してから答えるまで。unblock: needs-human のあいだ。rework: human-review に入ってから
-差し戻すまで）。plan の直し（spec の版が上がった）を伴った介入には plan_change を付ける。
+差し戻すまで）。job の記録が長く空いた止まりは stall_sec に分けて数える（factory/lib/stall.py）。plan の直し（spec の版が上がった）を伴った介入には plan_change を付ける。
 
 自律の手戻り（レビュアー・受け入れテストの差し戻し）は介入ではないが、比べられるよう auto_rework に工程ごとに数える。
 履歴の文言は factory/bin/job の log() が書くもの。文言を変えたら、ここの正規表現と tests/test_interventions.py もそろえる。
@@ -213,7 +213,9 @@ def summarize(job, jd=None):
     """job 1 つの集計。by_stage は工程ごとの {light, heavy, wait_sec, auto_rework}。
 
     totals.wait_sec は人を待った時間の和集合（同時に待った区間は 1 回）。autonomy は、job の経過時間のうち
-    人を待っていなかった割合。"""
+    人を待たず、止まってもいなかった割合。stall_sec は止まっていた時間（factory/lib/stall.py）のうち、wait_sec と
+    重ならない分（足すと、自律でなかった時間になる）。stalls はその区間。"""
+    import stall  # stall はこのモジュールの読み取りを使うので、読み込みの輪を避けて中で読む
     job = normalized(job)
     events = events_of(job, jd)
     by_stage = {s: {"light": 0, "heavy": 0, "wait_sec": 0, "auto_rework": 0} for s in STAGES}
@@ -225,16 +227,18 @@ def summarize(job, jd=None):
         cell["wait_sec"] += e["wait_sec"]
     end = job.get("ended") or (job.get("history") or [{}])[-1].get("at")
     elapsed = seconds(job.get("created"), end)
-    wait = union_sec([(ts(e["at"]) - timedelta(seconds=e["wait_sec"]), ts(e["at"])) for e in events if e["wait_sec"]])
+    waits = [(ts(e["at"]) - timedelta(seconds=e["wait_sec"]), ts(e["at"])) for e in events if e["wait_sec"]]
+    wait = union_sec(waits)
+    stalled, stall_list = stall.stalled_sec(job, waits)
     return {
         "id": job["id"], "product": job.get("product"), "stage": job.get("stage"), "practice": bool(job.get("practice")),
         "created": job.get("created"), "ended": job.get("ended"), "elapsed_sec": elapsed,
-        "events": events, "by_stage": by_stage,
+        "events": events, "by_stage": by_stage, "stalls": stall_list,
         "totals": {
             "light": sum(1 for e in events if not e["heavy"]), "heavy": sum(1 for e in events if e["heavy"]),
-            "wait_sec": wait, "plan_changes": sum(1 for e in events if e["plan_change"]),
+            "wait_sec": wait, "stall_sec": stalled, "plan_changes": sum(1 for e in events if e["plan_change"]),
             "spec_version": job.get("spec_version", 1),
-            "autonomy": round(max(0.0, 1 - wait / elapsed), 3) if elapsed else None,
+            "autonomy": round(max(0.0, 1 - (wait + stalled) / elapsed), 3) if elapsed else None,
         },
     }
 

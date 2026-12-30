@@ -608,10 +608,9 @@ footer.end h2{font:500 13px var(--mono); letter-spacing:.06em; text-transform:up
     if (on) {
       document.querySelectorAll('.views button').forEach((b) => b.classList.toggle('on', b === nav))
       document.body.classList.remove('view-board')
-      if (typeof closeDrawer === 'function') closeDrawer()
     }
     if (!on && typeof setView === 'function' && typeof view !== 'undefined') {
-      setView(view) // ボード・介入・コストのどれを見ていたかに戻す
+      setView(view) // ボード・ジョブのどれを見ていたかに戻す
     }
   }
 

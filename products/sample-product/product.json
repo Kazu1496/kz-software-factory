@@ -22,7 +22,8 @@
   "pr": {
     "title_pattern": "{ticket} [^>]+>[^>]+>.+",
     "title_hint": "`TASK-<番号> <案件名>><ドメイン名>><要件を一行>`",
-    "ticket_link": true
+    "ticket_link": true,
+    "shots_section": "エビデンス"
   },
   "task_tickets": [
     {
@@ -36,7 +37,7 @@
       "column": "テストチケット",
       "required": true,
       "pr_section": "動作確認",
-      "hint": "案件に紐づくテストチケット（案件を起票すると自動でできる）"
+      "hint": "案件に紐づくテストチケット。案件を「設計開始」でデザインに進めると自動でできる（起票しない）"
     }
   ],
   "pbt_surfaces": [
@@ -136,9 +137,6 @@
         "サブタスク": "IMPLEMENTATION",
         "案件": "IMPLEMENTATION",
         "設計": "Design Review"
-      },
-      "pr-opened": {
-        "設計": "完了"
       },
       "human-ok": {
         "サブタスク": "Waiting Review",
@@ -290,7 +288,12 @@
       "pr": {
         "title_pattern": "{ticket} .+",
         "title_hint": "`TASK-<番号> <変更を一行>`（このリポの慣習。backend の `<案件名>><ドメイン名>><要件>` の形は使わない）"
-      }
+      },
+      "env": false,
+      "screens": [
+        "src/*",
+        "public/*"
+      ]
     },
     "backend": {
       "path": "repos/backend",
@@ -309,7 +312,8 @@
         ".github/*",
         "pyproject.toml",
         "uv.lock",
-        ".basedpyright/*"
+        ".basedpyright/*",
+        "lint/*"
       ],
       "playbook": "playbooks/backend.md",
       "pbt": {
@@ -329,7 +333,22 @@
       "repo_rules": [
         "CLAUDE.md",
         ".github/pull_request_template.md"
-      ]
+      ],
+      "ci_dispatch": {
+        "workflow": "pull-request-for-develop.yaml",
+        "inputs": {
+          "base_branch": "develop"
+        },
+        "auto_bases": [
+          "develop",
+          "master",
+          "staging"
+        ],
+        "jobs": "^(Unit Test|Prepare categorized test files)",
+        "also": "^Check openapi spec"
+      },
+      "ci_checks": "^(Unit Test|Prepare categorized test files)",
+      "ci_also": "^(Check openapi spec|Style Guide Check|Type Check by ty)"
     },
     "web-console": {
       "path": "repos/web-console",
@@ -364,6 +383,9 @@
       "repo_rules": [
         "CLAUDE.md",
         "docs/pull_request_template.md"
+      ],
+      "screens": [
+        "Management/src/*"
       ]
     },
     "web-app": {
@@ -399,6 +421,10 @@
       "repo_rules": [
         "sample-product-web-app/README.md",
         "docs/pull_request_template.md"
+      ],
+      "screens": [
+        "sample-product-web-app/src/*",
+        "sample-product-web-app/public/*"
       ]
     }
   },

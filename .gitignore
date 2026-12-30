@@ -38,6 +38,7 @@ notes/sample-board/design-docs/*
 # factory の改善 PR（.github/workflows/factory-improve.yml）が作業中に置くファイル
 .factory-improve-issue.md
 .factory-improve-summary.md
+.factory-improve-verify.md
 
 # scripts/dev/wt.sh の状態（スロット・PID・ログ）
 .dev/
@@ -47,3 +48,4 @@ __pycache__/
 
 # 一時的に作ったプロトタイプ（デザイン案のモックなど）。プロトタイプを作る道具は scripts/manual/・scripts/prototype-kit/ にあり、コミットする
 /prototype/
+.state-model/

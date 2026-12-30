@@ -5,6 +5,7 @@
   <name>.state.json   ページの書き込み（lines・notes・ai・submit。投稿したものは archived へ退避）
   <name>.meta.json    ビルドが書く要約（repo・pr・head・findings・files・diff_lines 等）
   <name>.posted.json  投稿の記録（{"posts": [...]}。factory の job take-review が読む）
+  <name>.rounds.json  確定したラウンド（{"rounds": [{round, head, previous_head, event, url, at, comments, badges}]}）
   review-payload.json 最後に投稿した gh api の payload
 
 state の形:
@@ -27,6 +28,11 @@ lines は人の行コメント、notes はファイルごとの自分用メモ (
 intent を選ばないと投稿させない。投稿したものは state から外して archived に退避する（[{head, url, at, lines, ai, submit}]）。
 state は再ビルドで消えないので、残すと作り直したページの次の投稿に前の行コメントが混ざり、AI の指摘の採否も
 同じ id の新しい指摘に付いてしまう。
+
+ラウンド: 投稿に成功した時点で、そのページ（meta の head）のラウンドを rounds.json に確定する。確定したページは
+読み取り専用になり（行コメント・採否・全体コメントは保存しない）、PR の head がそのラウンドの head から変わったら
+次のラウンド（previous_head = 確定したラウンドの head）としてページを作り直す。投稿したかどうかは、ランチャー・
+定期タスク・ボードも rounds.json だけを見る（rounds.json の無い前のページは posted.json から起こす）。
 """
 
 from __future__ import annotations
@@ -218,6 +224,86 @@ def read_posts(posted_path: pathlib.Path) -> list[dict]:
         return []
 
 
+def _round_from_post(n: int, post: dict, previous_head: str | None) -> dict:
+    return {"round": n, "head": post.get("head"), "previous_head": previous_head, "event": post.get("event"),
+            "url": post.get("url"), "at": post.get("at"), "comments": post.get("comments"), "badges": post.get("badges")}
+
+
+def read_rounds(html_path: pathlib.Path) -> list[dict]:
+    """確定したラウンド（古い順）。rounds.json に無い head の投稿（rounds.json の無い前のページや、posted.json だけを
+    書く古いサーバの投稿）は posted.json から後ろに足す（同じ head は 1 ラウンド）"""
+    out: list[dict] = []
+    try:
+        rounds = json.loads(html_path.with_suffix(".rounds.json").read_text(encoding="utf-8")).get("rounds")
+        if isinstance(rounds, list):
+            out = [r for r in rounds if isinstance(r, dict) and r.get("head")]
+    except (OSError, ValueError, AttributeError):
+        pass
+    for post in read_posts(html_path.with_suffix(".posted.json")):
+        if not post.get("head") or any(r["head"] == post["head"] for r in out):
+            continue
+        out.append(_round_from_post(len(out) + 1, post, out[-1]["head"] if out else None))
+    return out
+
+
+def finalized_round(meta: dict | None, html_path: pathlib.Path) -> dict | None:
+    """今のページ（meta の head）が確定済みなら、そのラウンド"""
+    head = (meta or {}).get("head")
+    return next((r for r in read_rounds(html_path) if head and r.get("head") == head), None)
+
+
+def finalize_round(meta: dict, post: dict, html_path: pathlib.Path) -> dict:
+    """投稿したページのラウンドを確定して返す。同じ head が確定済みなら、それを返す"""
+    path = html_path.with_suffix(".rounds.json")
+    rounds = read_rounds(html_path)  # rounds.json が無ければ posted.json から（今の投稿も入っている）
+    rnd = next((r for r in rounds if r.get("head") == post.get("head")), None)
+    if not rnd:
+        previous = meta.get("previous_head") or (rounds[-1]["head"] if rounds else None)
+        rnd = _round_from_post(len(rounds) + 1, post, previous)
+        rounds = rounds + [rnd]
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"rounds": rounds}, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return rnd
+
+
+def _payload_badges(payload: dict) -> dict:
+    """投稿した本文の先頭のバッジ画像から数える（会話からの投稿で、state と違う中身を投稿したときのため）"""
+    counts: dict = {}
+    bodies = [c.get("body") or "" for c in payload.get("comments") or []] + [payload.get("body") or ""]
+    for body in bodies:
+        for badge, md in BADGE_MD.items():
+            n = body.count(md)
+            if n:
+                counts[badge] = counts.get(badge, 0) + n
+    return counts
+
+
+def record_manual_post(meta: dict, state: "State", event: str, url: str, html_path: pathlib.Path,
+                       payload: dict | None = None) -> dict:
+    """ページのボタンを通さずに投稿したとき（SKILL.md の Phase 4）の記録。posted.json に足し、ラウンドを確定し、
+    投稿したものを state から外す（ボタンで投稿したときと同じ後始末）。件数とバッジは、投稿した payload
+    （review-payload.json）があればそこから数える（state から組み立て直すと、投稿で変えた分が記録とずれる）"""
+    snapshot = state.snapshot()
+    built = build_review(meta, snapshot)
+    sent = payload or built["payload"]
+    rec = {"head": meta["head"], "event": event, "url": url, "comments": len(sent.get("comments") or []),
+           "general": built["general"], "has_body": bool(sent.get("body")), "undecided": built["undecided"],
+           "badges": _payload_badges(sent) if payload else built["badges"],
+           "at": datetime.now(timezone(timedelta(hours=9))).isoformat(timespec="seconds"),
+           "jira_done": False, "self_pr": bool(meta.get("self_pr")), "factory_job": meta.get("factory_job"),
+           "intent": built["intent"], "review": {"body": sent.get("body"), "comments": sent.get("comments") or []},
+           "via": "manual"}
+    posted_path = html_path.with_suffix(".posted.json")
+    posts = read_posts(posted_path) + [rec]
+    tmp = posted_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"posts": posts}, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, posted_path)
+    rnd = finalize_round(meta, rec, html_path)
+    state.archive_posted(rec, snapshot)
+    return {**rec, "round": rnd["round"]}
+
+
 def loopback_host(host_header: str | None) -> bool:
     """DNS リバインディングで他サイトから叩かれないよう、Host がループバックのときだけ投稿を受ける"""
     return (host_header or "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost")
@@ -258,8 +344,11 @@ def _post(meta: dict, state: State, req: dict, html_path: pathlib.Path, metrics)
             # next は「次回以降」の印なので、next だけを「直してもらう」と、直すのかが決まらない
             raise PostError(400, "投稿するコメントが next だけです。「next も直してもらう」か「OK」を選んでから投稿してください")
     posted_path = html_path.with_suffix(".posted.json")
-    if not req.get("force") and any(x.get("head") == meta["head"] for x in read_posts(posted_path)):
-        raise PostError(409, "この head にはもう投稿しています")
+    done = finalized_round(meta, html_path)
+    # 同じ head（確定したラウンド）には、force（「同じ内容をもう一度投稿する」）のときだけ投稿し直す
+    if not req.get("force") and (done or any(x.get("head") == meta["head"] for x in read_posts(posted_path))):
+        raise PostError(409, "この head にはもう投稿しています" + (f"（ラウンド {done['round']} は確定済み）" if done else ""),
+                        {"finalized": done})
     out = subprocess.run(["gh", "pr", "view", str(meta["pr"]), "-R", meta["repo"], "--json", "headRefOid,state", "--jq", ".headRefOid + \" \" + .state"],
                          capture_output=True, text=True, timeout=30)
     if out.returncode != 0:
@@ -286,6 +375,11 @@ def _post(meta: dict, state: State, req: dict, html_path: pathlib.Path, metrics)
     tmp = posted_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps({"posts": posts}, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, posted_path)
+    # 投稿できたので、このページのラウンドを確定する（以後このページは読み取り専用）
+    try:
+        rec = {**rec, "round": finalize_round(meta, rec, html_path)["round"]}
+    except OSError as e:
+        print(f"ERROR: ラウンドを確定できません: {e}", file=sys.stderr)
     if metrics is not None:
         try:
             metrics.record_posted(meta, snapshot, p["event"], url)
@@ -297,3 +391,31 @@ def _post(meta: dict, state: State, req: dict, html_path: pathlib.Path, metrics)
     except OSError as e:
         print(f"ERROR: 投稿済みの内容を state から外せません: {e}", file=sys.stderr)
     return rec
+
+
+def _main(argv: list[str]) -> int:
+    """python3 review_store.py record-post <review.html> --event <EVENT> --url <html_url>
+    ページのボタンを通さずに投稿したあと（Phase 4）に、投稿の記録とラウンドの確定を行う"""
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["record-post"])
+    ap.add_argument("html", type=pathlib.Path)
+    ap.add_argument("--event", required=True, choices=EVENTS)
+    ap.add_argument("--url", required=True)
+    a = ap.parse_args(argv)
+    html_path = a.html.expanduser().resolve()
+    meta = json.loads(html_path.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    payload = None
+    try:  # Phase 4 が投稿に使った payload（同じフォルダの review-payload.json）
+        payload = json.loads((html_path.parent / "review-payload.json").read_text(encoding="utf-8"))
+        if payload.get("commit_id") != meta.get("head"):
+            payload = None  # 前の投稿の残り
+    except (OSError, ValueError, AttributeError):
+        payload = None
+    rec = record_manual_post(meta, State(html_path.with_suffix(".state.json")), a.event, a.url, html_path, payload)
+    print(f"ROUND {rec['round']} {rec['head'][:7]} {rec['event']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv[1:]))

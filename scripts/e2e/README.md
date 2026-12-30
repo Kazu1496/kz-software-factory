@@ -1,13 +1,16 @@
 # Local browser acceptance helpers
 
 `acceptance-runner` and `manual-writer` use these helpers with the product pack's
-local environment. Install Playwright through `scripts/manual/package.json`.
+local environment. Run `npm ci` in `scripts/manual` to install Playwright.
+Google Chrome is the default. On Linux or WSL2, set `FACTORY_CHROME_PATH`
+to a local browser executable such as `/usr/bin/chromium` to use Chromium.
 
 ## Login adapter
 
 Run `scripts/e2e/login-link.sh <backend-branch> <test-account> <frontend-url> <output-file>`.
 The script runs inside the local Django application via `wt.sh shell`. It refuses
-databases outside `sample_dev_*` and frontend URLs outside localhost/loopback.
+databases outside `sample_dev_*` and `tr_dev_*` and frontend URLs outside localhost/loopback.
+Set `SAMPLE_E2E_PRODUCT=sample-secondary` for the secondary worktree.
 The token URL is written to a mode-0600 file, never printed.
 
 Application authentication is supplied by explicit environment configuration:
@@ -38,3 +41,8 @@ and support-widget traffic is blocked to keep test login URLs local.
 Check the local backend log when a UI action fails. Background workers and mock
 services must be configured by the consuming application; do not infer production
 behavior from a local mock. Keep human-review data separate from destructive tests.
+
+Use `runCases(session, dir, cases)` for acceptance runs and
+`shootPairs({ before, after, dir, views })` to collect matching PR screenshots.
+Review both images for sensitive data before attaching them to a PR.
+See [the screenshot guide](../../rules/pr-screenshots.md).

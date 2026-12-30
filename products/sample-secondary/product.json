@@ -16,7 +16,8 @@
   "pr": {
     "title_pattern": "{ticket} .+",
     "title_hint": "`<チケット> <日本語の説明>`（DEMO-<番号> か BUG-<番号>）",
-    "ticket_link": true
+    "ticket_link": true,
+    "shots_section": "エビデンス"
   },
   "pbt_surfaces": [
     "money"
@@ -91,7 +92,22 @@
       "repo_rules": [
         "CLAUDE.md",
         ".github/pull_request_template.md"
-      ]
+      ],
+      "ci_dispatch": {
+        "workflow": "pull-request-for-develop.yaml",
+        "inputs": {
+          "base_branch": "develop"
+        },
+        "auto_bases": [
+          "develop",
+          "main",
+          "staging"
+        ],
+        "jobs": "^(Unit Test|Prepare categorized test files)",
+        "also": "^Check openapi spec"
+      },
+      "ci_checks": "^(Unit Test|Prepare categorized test files)",
+      "ci_also": "^(Check openapi spec|Style Guide Check|Type Check by ty)"
     },
     "web-console": {
       "path": "repos/sample-secondary-web-console",
@@ -125,6 +141,10 @@
       "repo_rules": [
         "CLAUDE.md",
         "docs/pull_request_template.md"
+      ],
+      "login": true,
+      "screens": [
+        "Management/src/*"
       ]
     },
     "web-secondary": {
@@ -161,11 +181,22 @@
       "repo_rules": [
         "sample-secondary-customer/README.md",
         "docs/pull_request_template.md"
+      ],
+      "screens": [
+        "sample-secondary-customer/src/*",
+        "sample-secondary-customer/public/*"
       ]
     }
   },
   "adapters": {
-    "testdb": "adapters/testdb.sh"
+    "testdb": "adapters/testdb.sh",
+    "env": "adapters/env.sh",
+    "login": "adapters/login.sh"
   },
-  "_example": "Fictional integration fixture. Configure your own application before use."
+  "_example": "Fictional integration fixture. Configure your own application before use.",
+  "accept": {
+    "enabled": false,
+    "login_account": "E2E-factory",
+    "be_base": "origin/develop"
+  }
 }

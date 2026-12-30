@@ -314,49 +314,6 @@ class RealPackTest(unittest.TestCase):
             for kind in ("code", "security", "ux", "comments", "approve"):
                 R.review_viewpoints(prod, kind)
 
-    def test_board_native_dialog_rule_blocks_calls_that_escaped_before(self):
-        """sample-board: iframe で出ない alert・confirm・prompt を、素の呼び出しも修飾・添字の呼び出しも止める。"""
-        import sys
-        sys.path.insert(0, str(WORKSPACE / "factory" / "lib"))
-        import product as P
-        import rule_layers as R
-        items = [i for i in R.forbids(P.by_name("sample-board"), "be") if i["rule"] == "no-native-dialog.md"]
-        self.assertEqual(len(items), 1)
-
-        def hits(text, path="src/index.html"):
-            return R.violations_in_lines(items, [(path, 1, text)])
-
-        blocked = [
-            "if (!confirm('削除しますか?')) return;",
-            "  if (!confirm ('x')) return;",
-            "alert('保存した');",
-            "const name = prompt('名前');",
-            "if (!window.confirm('x')) return;",
-            "self.alert('x');",
-            "top.confirm('x');",
-            "parent.prompt('x');",
-            "globalThis.confirm('x');",
-            "window['confirm']('x');",
-            'window["alert"]("x");',
-            "window[`prompt`]('x');",
-            "window . confirm('x')",
-        ]
-        for text in blocked:
-            self.assertEqual(len(hits(text)), 1, text)
-        self.assertEqual(len(hits("confirm('x')", "src/code.js")), 1)
-        self.assertEqual(len(hits("confirm('x')", "src/ui/dialog.js")), 1)
-        allowed = [
-            "dialog.showModal();",
-            "if (!await dialog.confirm('x')) return;",
-            "this.confirm('x');",
-            "const confirmed = true;",
-            "function onConfirm(e) {}",
-            "el.alert('x');",
-        ]
-        for text in allowed:
-            self.assertEqual(hits(text), [], text)
-        self.assertEqual(hits("confirm('x')", "test/ui.test.js"), [])  # 画面のコードだけが対象
-
     def test_every_repo_has_checks_and_chain_dirs_cover_parents(self):
         """パックのリポごとに checks/<リポ>.sh があり、宣言した setup もある。継承するパックの改変チェックは継承元も見る。"""
         import sys

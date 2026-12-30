@@ -46,9 +46,9 @@ factory の accepting で、統合ブランチの画面を確かめる。人の�
 1. `scripts/e2e/README.md` と、渡された plan・観点を読む。機能マップ（`products/<プロダクト>/acceptance/features/`）に当たる機能があれば読む。画面ごとの勘所は `notes/sample-product/architecture/` にあれば読む（例 `local-e2e-item-update.md`）
 2. 観点を「登録しない（表示・入力エラー）」と「登録する（データが変わる）」に分ける。登録しない観点を先に流し、登録する観点は渡された項目の割り当てどおりに 1 件ずつ流す
 3. **画面ごとに 1 本**の確認スクリプトを出力先に書き、その画面の観点をまとめて流す（観点ごとにスクリプトを分けない）。スクリプトは `scripts/e2e/lib.mjs` を使う
-   - `openSession` で開いたブラウザを 1 本の中で使い回す（ログインし直すと前のセッションが切れる）
+   - ログインは `openSession({ loginUrlFile })` に任せる。ログインした状態が残るので、流し直しでも同じファイルを渡すだけでよい。自分でリンクを開かない（1 回で使い切り。ログインし直すと前のセッションが切れる）
    - ページを開いたら `hideDevOverlays(page)` を呼ぶ（Next.js の開発用オーバーレイ・Google マップの開発用ダイアログ）。同じ下ごしらえを毎回書き直さない。足りない下ごしらえがあれば、スクリプトの中で足してから結果に書く（lib.mjs には足さない）
-   - 観点は `runCases(page, <出力先>/shots, [{ no, run }])` で流す。待つのは決め打ちの秒数（`waitForTimeout`）ではなく、確かめる要素が出るまで（`locator.waitFor`）
+   - 観点は `runCases(session, <出力先>/shots, [{ no, run: async ({ page, requests }) => … }])` で流す（`session` は `openSession` の戻り値）。観点ごとに、ログイン済みの新しい画面で始まる。画面を開くところから書き、前の観点の続きを前提にしない。`page` は引数で受けたものを使う（外の `session.page` は別の画面）。待つのは決め打ちの秒数（`waitForTimeout`）ではなく、確かめる要素が出るまで（`locator.waitFor`）
 4. 各観点で、次の 2 つを残す
    - 証拠のスクリーンショットは **1 観点 1 枚**（`runCases` が `<観点 ID>.png` を撮る）。NG のときだけ全画面（`<観点 ID>_full.png`）を追加で撮る。OK の観点で撮り足さない
    - 見た事実：画面の文言、`visibleErrors` の結果、`requests` に残った送信内容と応答のステータス

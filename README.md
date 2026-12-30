@@ -61,3 +61,14 @@ Claude のセッション解析・コスト集計は Claude 形式用です。Co
 GitHub の改善・知識整理ワークフローは Astra 用です。自動実行は repository variable
 `FACTORY_AUTOMATION_ENABLED=true` と、必要な `OPENAI_API_KEY` secret を設定してから有効化します。
 通常の回帰テストはAPIキー不要です。
+
+## 更新したワークフロー
+
+- ダッシュボードで停止中の job、未回答の問い、タスクごとの進行状況を確認できます。停止判定の時間は `factory/config.json` の `stall` で調整できます。
+- 画面を変更すると、設定済みのパックでは変更前後のスクリーンショットを作成します。[撮影と掲載の手順](rules/pr-screenshots.md)と[ローカル環境の設定](scripts/e2e/README.md)を確認してください。
+- PR を作成した job は `factory/bin/job ci <job>` で CI の結果を確認します。軽量フローはパックで `light_lane` を有効にした対象で、plan に `## 道` と `light` を指定した場合に使えます。条件を外れると通常の検証に戻ります。
+- レビューでお金・権限・個人情報への影響が新たに分かった場合は、専門レビューを追加します。個人情報はログや外部連携への露出とマスクも確認します。
+
+[Slack メンション整理](.claude/skills/slack-mention/SKILL.md)と[Slack からの遠隔操作](scripts/slack-remote/README.md)は任意です。常駐機能は Claude と macOS 向けです。通知先のサンプルを利用先の設定に置き換えてください。通常のセットアップでは起動しません。
+
+GitHub Actions の状態遷移テストは PR と手動実行に対応します。毎日の実行は `FACTORY_AUTOMATION_ENABLED=true` で有効になります。自動改善 PR では実装後に別の Astra ワーカーが検証し、指摘があれば修正と再検証を行います。

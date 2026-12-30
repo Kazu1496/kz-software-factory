@@ -114,6 +114,58 @@ class RequirementsTest(unittest.TestCase):
         self.assertEqual(req["done"], [{"text": "画面に出るものは &lt;b&gt;変えない&lt;/b&gt;", "src": "plan-be 不変条件"},
                                        {"text": "公開の関数の形は変えない", "src": "plan-be 不変条件"}])
 
+    def test_ac_tables_under_subheadings_are_read(self):
+        """「## 受け入れ条件」の下を ### で分け、AC の表を小見出しごとに置いた plan（設計ゲートは通る形）。"""
+        (self.jd / "spec-v2" / "plan-be.md").write_text(textwrap.dedent("""\
+            # plan: 移行
+
+            ## 受け入れ条件
+
+            書き出し（AC-1）は別の work に切り出した
+
+            ### 変換して入れる（手元のコマンド）
+
+            | AC | 受け入れ条件 |
+            |---|---|
+            | AC-7 | 数と、入れない行の一覧が出る |
+            | AC-8 | 1 つの報告になる |
+
+            ### 突き合わせ（手元のコマンド）
+
+            | AC | 受け入れ条件 |
+            |---|---|
+            | AC-18 | 両方の数が出る |
+            | AC-21 | 時刻に直して入れる |
+
+            ## 外部前提の確認
+
+            | 前提 | 確かめた場所 |
+            |---|---|
+            | AC-7 | 節の外の行は拾わない |
+            """))
+        self.job["tasks"] = {"import": {"plan": "plan-be.md", "ac": ["AC-7", "AC-8", "AC-21"]},
+                             "verify": {"plan": "plan-be.md", "ac": ["AC-18"]}}
+        done = {tid: RP.requirements(self.job, tid, self.jd, self.root / "work")["done"] for tid in self.job["tasks"]}
+        self.assertEqual(done["import"], [{"text": "数と、入れない行の一覧が出る", "src": "plan-be AC-7"},
+                                          {"text": "1 つの報告になる", "src": "plan-be AC-8"},
+                                          {"text": "時刻に直して入れる", "src": "plan-be AC-21"}])
+        self.assertEqual(done["verify"], [{"text": "両方の数が出る", "src": "plan-be AC-18"}])
+
+    def test_invariants_and_not_doing_under_subheadings_are_read(self):
+        (self.jd / "spec-v2" / "plan-be.md").write_text(
+            "# plan-be\n\n## やらないこと\n\n### 画面\n\n- 文言は変えない\n\n"
+            "## 不変条件\n\n### API\n\n- 応答の形は変えない\n\n### 画面\n\n- 並びは変えない\n\n## 回帰の範囲\n\n- 全体\n")
+        self.job["tasks"]["api"]["ac"] = []
+        req = RP.requirements(self.job, "api", self.jd, self.root / "work")
+        self.assertEqual([d["text"] for d in req["done"]], ["応答の形は変えない", "並びは変えない"])
+        self.assertEqual(req["not_doing"], ["文言は変えない"])
+
+    def test_section_written_as_subheading_ends_at_next_subheading(self):
+        (self.jd / "spec-v2" / "plan-be.md").write_text(
+            "# plan-be\n\n## やること\n\n口座を登録する。\n\n### やらないこと\n\n- 通知は送らない\n\n### 進め方\n\n- 1 つずつ\n")
+        req = RP.requirements(self.job, "api", self.jd, self.root / "work")
+        self.assertEqual(req["not_doing"], ["通知は送らない"])
+
     def test_seeds_read_last_round_and_mark_missing_reviews(self):
         d = self.jd / "review" / "round-3"
         d.mkdir(parents=True)
@@ -199,6 +251,7 @@ class ReviewPageFlowTest(FactoryCase):
         path = self.work / "job" / "job.json"
         job = json.loads(path.read_text())
         job["tasks"]["calc"]["pr"] = self.PR
+        job["ci"] = {"round": job["review_round"], "failed": {}}  # PR の CI は通った（job ci のテストは test_ci_wait.py）
         path.write_text(json.dumps(job))
         self.restamp()
 
@@ -234,7 +287,7 @@ class ReviewPageFlowTest(FactoryCase):
         self.assertIn(f"build-review-page.py --data-only {page / 'content.json'} {page / 'review.html'}", r.stdout)
         self.assertIn(f"Out: {page / 'review.data.json'}", r.stdout)
         self.assertEqual(json.loads((page / "content.json").read_text()),
-                         {"self_pr": False, "overview": {}, "steps": [], "ai_findings": []})  # エージェントが書く欄の雛形だけ
+                         {"overview": {}, "steps": [], "ai_findings": []})  # エージェントが書く欄の雛形だけ（self_pr は factory が入れる）
         content = json.loads((page / "factory.json").read_text())  # factory が入れる欄（組み立てで上に重なる）
         self.assertEqual((content["repo"], content["pr"]), ("example/sample-product-backend", 9999))
         self.assertEqual(content["requirements_source"], "factory_spec")
@@ -259,6 +312,29 @@ class ReviewPageFlowTest(FactoryCase):
         self.assertNotIn("review-page", out)
         self.assertNotIn("serve-page", out)  # PR ごとのサーバは立てない（ダッシュボードが画面を出す）
         self.assertIn("wait human", out)
+
+    def fake_gh(self, author, me):
+        """PR の author と `gh api user` の login を返す偽の gh を PATH の先頭に置く。"""
+        d = Path(self.tmp.name) / "fake-gh"
+        d.mkdir(exist_ok=True)
+        gh = d / "gh"
+        gh.write_text('#!/bin/sh\nif [ "$1" = api ]; then echo "%s"; else echo "%s"; fi\n' % (me, author))
+        gh.chmod(0o755)
+        self.env["PATH"] = f"{d}{os.pathsep}{os.environ['PATH']}"
+
+    def self_pr_of_page(self, author, me):
+        self.to_human_review_with_pr()
+        self.fake_gh(author, me)
+        self.assertEqual(self.job("review-page", JOB_ID, "calc").returncode, 0)
+        page = self.work / "job" / "review-page" / "calc"
+        return json.loads((page / "factory.json").read_text()).get("self_pr")
+
+    def test_self_pr_is_decided_by_factory_from_author_and_login(self):
+        """BOARD-51: author と login が同じなのに self_pr が false のまま残った（#425）。factory.json に factory が入れる。"""
+        self.assertIs(self.self_pr_of_page("example", "example"), True)
+
+    def test_self_pr_is_false_when_author_differs(self):
+        self.assertIs(self.self_pr_of_page("someone", "example"), False)
 
     def test_again_keeps_agent_content_and_refreshes_factory_fields(self):
         """同じ round の --again は factory.json だけを入れ直し、エージェントが書いた content.json に触らない。"""
@@ -316,6 +392,7 @@ class ReviewPageFlowTest(FactoryCase):
         path = self.work / "job" / "job.json"
         job = json.loads(path.read_text())
         job["review_round"] += 1
+        job["ci"]["round"] = job["review_round"]
         path.write_text(json.dumps(job))
         self.restamp()
         self.assertIn("review-page calc", self.job("next", JOB_ID).stdout)

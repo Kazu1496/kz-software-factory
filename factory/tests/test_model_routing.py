@@ -30,7 +30,7 @@ class ModelRoutingTest(unittest.TestCase):
             with self.assertRaises(ValueError):command('codex',job)
     def test_all_production_roles_use_astra(self):
         cfg=json.loads((ROOT/'factory/config.json').read_text(encoding='utf-8'))
-        values=list(cfg['builder_models'].values())+[cfg['approver_model'],cfg['review_page_model'],cfg['adversarial']['attacker_model']]
+        values=list(cfg['builder_models'].values())+[cfg['approver_model'],cfg['review_page_model'],cfg['shots_model'],cfg['adversarial']['attacker_model']]
         for section in ('routing','surface_reviewers'):
             for item in cfg[section].values():values+=list(item.values())
         for item in cfg['kinds'].values():values+=list(item.get('add_reviewers',{}).values())

@@ -9,8 +9,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from django.db import connection
 
-if not str(connection.settings_dict['NAME']).startswith('sample_dev_'):
-    raise RuntimeError('NG: login links are restricted to sample_dev_* databases')
+if not str(connection.settings_dict['NAME']).startswith(('sample_dev_', 'tr_dev_')):
+    raise RuntimeError('NG: login links are restricted to sample_dev_* or tr_dev_* databases')
 target = os.environ.get('FACTORY_E2E_LOGIN_PROVIDER', '')
 if ':' not in target:
     raise RuntimeError('NG: configure FACTORY_E2E_LOGIN_PROVIDER=module:function')

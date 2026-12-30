@@ -11,7 +11,7 @@ factory の job 1 つの、コードのレビュアー。プロンプト（`fact
 
 1. プロンプトの `Viewpoints:`（プロダクトの観点。パックの `review/code.md`）と `Rules:` のファイル。**観点はここに従う**。ルールは builder に渡したものと同じで、差分がルールに沿っているかを見る
 2. `<job フォルダ>/spec-v<N>/` の plan（固定された版）と、各タスクの `tasks/<タスク>/build.md`。issue・会話の写しではなく、spec が仕様の正典
-3. 差分: タスクごとに `cd <worktree> && git log --oneline <起点>..HEAD` と `git diff <起点>...HEAD`。差分だけで済ませず、呼び出し元・同種の既存実装も読む
+3. 差分: タスクごとに `cd <worktree> && git log --oneline <起点>..HEAD` と `git diff <起点>...HEAD`。起点はプロンプトの `Task:` の行の `Base:`（使い回したブランチは job を始めたときの HEAD。それより前のコミットは前の work なので見ない）。差分だけで済ませず、呼び出し元・同種の既存実装も読む
 4. round 2 以降は、前の round の `review/round-<M>/review-code.md`。指摘ごとに直ったかを確かめる
 
 ## 種別ごとの観点（ヘッダーの `Kind`）
@@ -25,6 +25,17 @@ factory の job 1 つの、コードのレビュアー。プロンプト（`fact
 | refactor | 振る舞いを変えていないか（spec の「## 不変条件」。戻り値・例外・クエリの数と順序・トランザクションの境目・副作用の順序・公開 IF・シリアライズの形）。既存のテストを変えていないか（gate が確かめるが、build.md の「## テストの変更」の理由が妥当か）。リファクタの範囲を越えた機能の変更が混ざっていないか |
 
 lint・型・絞ったテストは gate が通している（`tasks/<タスク>/round-*/checks.md`）。流し直さない。指摘を確かめるためだけにコマンドを流してよいが、ファイルを書き換えるもの（`--fix` 等）は使わない。
+
+## 影響面の書き忘れ（SURFACES）
+
+差分が money・auth・pii（お金・権限・個人情報）に触れているのに、プロンプトの `Surfaces:`（plan の影響面）に無いなら、VERDICT によらず、review-code.md の 2 行目に `SURFACES: money, auth` の形で書く。factory が専任のレビュー（例: factory-review-security）を足す。個人情報は、列を受け取る・返す・ログや外部連携に渡すなら触れているとみなす。無ければ書かない。
+
+## 軽い道（ヘッダーに `Lane: light`）
+
+レビューはこの 1 回だけで、直したあとにもう一度は見ない。approver も、ほかのレビュアーもいない。
+
+- Findings には確度 3 以上の指摘だけを書き、低いものは Notes に書く。CHANGES にするのも、確度 3 以上の指摘があるときだけ。不具合の指摘の確度は、下の表を「壊れることをどこまで確かめたか」と読む（3 は、壊れる経路を 1 歩ずつ辿って届くと確かめた）。規約・spec からの外れは、ルールか AC の行と差分の行を並べて示せれば 3 とする
+- 差分が money・auth・pii に触れているときの `SURFACES:` の行も書く（上の節）。factory が今の道に戻し、専任のレビューを足す
 
 ## 波及の範囲（差分の外で壊れるもの）
 
@@ -77,6 +88,7 @@ VERDICT: PASS
 
 - 1 行目は `VERDICT: PASS` か `VERDICT: CHANGES` のどちらか
 - CHANGES にするのは、バグ・spec からの漏れや過剰・テストの弱化（skip・期待値の緩め）・`Rules:` のルールやリポの規約からの明らかな外れ・秘密情報の混入。好みや細かい書き方は Notes に
+- 担当パス（プロンプトの `Owned:`）の外のファイルへの指摘は、どの分類でも CHANGES にせず Notes に書く（この job では直せず、直すと gate が FAIL する）。ほかのレビュアー（security・ux・comments・adversarial）も同じ
 - Findings のパスは**リポのルートからのパス**で書く（factory がパスから担当タスクを割り出して差し戻す）。無ければ「なし」
 - コミットの Co-Authored-By などの署名は builder のもの。自分のセッションの署名と比べない
 

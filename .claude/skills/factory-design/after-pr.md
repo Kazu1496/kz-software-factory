@@ -18,6 +18,15 @@ done の前に回すことはプロダクトで違うので、パックが `prod
 
 # done のあと
 
+## done のあとに不具合が出たら
+
+🔴 設計セッションでアプリのリポのコードを直さない（小さな直しでも。gate もレビューも通らない）。`job feedback` は done の job を拒否する。
+
+1. 不具合のチケットを起票する（QA が起票していれば、それを使う）
+2. `/factory-design <不具合のチケット> --kind bugfix` で plan を書く。plan の起点は、元の PR がマージ前なら元のブランチ（`origin/<元のブランチ> #<PR>`）、マージ済みなら通常の起点。元のブランチに直接コミットせず、不具合のチケットのブランチから PR を分ける
+3. 設計ゲート（`factory/bin/job create`）を通し、別のセッションの `/factory run` で直す
+4. PR が出たら、該当するテストケースを流し直して結果を記入する
+
 ## チケットのステータス（レビュー・マージのあと）
 
 done のあと、PR がほかの人のレビューで Approve された・マージされたら、チケットのステータスもパックの対応表に沿って進める（SAMPLE はサブタスクを WAITING MERGE → 完了。案件は Waiting Review から先を人が動かす）。人の OK だけでは先へ進めない。張っている `job watch` が、done の job の PR を gh で見て `<job> TICKETS（…）: <チケット> → <行き先>` で知らせる（`factory/bin/job ticket-status`。job を省くと全 job でも拾える）。届いたら、`.claude/skills/factory/SKILL.md`「チケットのステータス」の手順で進めて `--synced` で記録する。

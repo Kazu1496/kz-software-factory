@@ -8,4 +8,4 @@ set -eu
 ws=$(cd "$(dirname "$0")/../../.." && pwd)
 # 統合ブランチの開発 DB は共有の開発 DB の複製で、E2E 用の MEMBER が無い。E2E- で始まる名前なら作ってから発行する
 export SAMPLE_E2E_CREATE_CL=1
-exec sh "${FACTORY_LOGIN_LINK:-$ws/scripts/e2e/login-link.sh}" "$@"
+exec bash "${FACTORY_LOGIN_LINK:-$ws/scripts/e2e/login-link.sh}" "$@"

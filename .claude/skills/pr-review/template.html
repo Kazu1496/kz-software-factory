@@ -460,6 +460,8 @@ pre.diff .ln.aimk::before{box-shadow:inset 3px 0 0 var(--ai); color:var(--ai); f
 .post-box .btn{width:100%; padding:10px 14px; font-size:14px}
 .post-msg{font-size:13px; margin:8px 0 0; color:var(--ink-2)}
 .head-bar{position:sticky; top:0; z-index:50; background:#fff4d6; color:#5c4300; border-bottom:1px solid #e0b84a; padding:10px 16px; font-size:13.5px}
+.head-bar.done{background:#e6f4ea; color:#1e4620; border-bottom-color:#8cc59a}
+.head-bar a{color:inherit; font-weight:600}
 .post-msg.err{color:#c62828}
 .post-msg a{word-break:break-all}
 .stale-list{list-style:none; margin:8px 0 0; padding:0; font-size:13px}
@@ -1221,6 +1223,7 @@ footer.end h2{font-size:16px; margin:0 0 6px; color:var(--ink)}
   var pending = {};                            // "<kind>/<id>" -> 再送待ちのレコード
   var retryTimer = null;
   var locked = false;                          // サーバに繋がらないときは書かせない
+  var finalizedRound = null;                   // 投稿して確定したラウンド（/head が知らせる）。確定後は自分用メモ以外を書かせない
 
   function pendingCount() { return Object.keys(pending).length; }
 
@@ -1251,6 +1254,7 @@ footer.end h2{font-size:16px; margin:0 0 6px; color:var(--ink)}
   function save(kind, id, value, el) {
     // 未接続のまま送ると、復帰時に空の値で保存済みの内容を上書きしうる
     if (locked) return Promise.reject(new Error("review server is not connected"));
+    if (finalizedRound && kind !== "notes") return Promise.reject(new Error("finalized"));
     var key = kind + "/" + id;
     if (el) { el.textContent = "保存中…"; el.classList.remove("err"); }
     return fetch("/save", {
@@ -1258,11 +1262,19 @@ footer.end h2{font-size:16px; margin:0 0 6px; color:var(--ink)}
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind: kind, id: id, value: value }),
     }).then(function (res) {
+      // 409 はラウンドが確定済み（サーバが書き込みを断った）。再送しても通らないので、再送キューに入れない
+      if (res.status === 409) { var fe = new Error("finalized"); fe.finalized = true; throw fe; }
       if (!res.ok) throw new Error("HTTP " + res.status);
       delete pending[key];
       updateBar();
       if (el) el.textContent = "保存しました " + new Date().toLocaleTimeString("ja-JP");
     }).catch(function (e) {
+      if (e.finalized) {
+        delete pending[key];
+        updateBar();
+        if (el) { el.textContent = "投稿して確定したので保存しません"; el.classList.add("err"); }
+        throw e;
+      }
       pending[key] = { kind: kind, id: id, value: value, el: el };
       updateBar();
       scheduleRetry();
@@ -1303,6 +1315,7 @@ footer.end h2{font-size:16px; margin:0 0 6px; color:var(--ink)}
   }
 
   function openThread(step, idx, focus, anchorEl) {
+    if (finalizedRound) return;                // 確定したページには行コメントを足させない
     var span = step._spans[idx];
     var pos = step._pos[idx];
     if (!span || !pos) return;
@@ -1797,7 +1810,39 @@ footer.end h2{font-size:16px; margin:0 0 6px; color:var(--ink)}
       headBar = el("div", "head-bar");
       document.body.insertBefore(headBar, document.body.firstChild);
     }
+    headBar.classList.remove("done");
     headBar.textContent = text;
+  }
+  /** 保存待ちの書き込み（自分用メモを含む）を送り切ってから移る */
+  function goAfterSaves(url) {
+    (function go() {
+      if (pendingCount() > 0) { setTimeout(go, 1500); return; }
+      location.href = url;
+    })();
+  }
+
+  /** 確定したページの入力欄を止める（自分用メモは残す）。後から描かれた欄にも効くよう、restore の後にも呼ぶ */
+  function disableFinalizedInputs() {
+    if (!finalizedRound) return;
+    var keep = [];
+    STEPS.forEach(function (s) { keep.push(s._ta, s._cb); });
+    Array.prototype.forEach.call(document.querySelectorAll("textarea, input:not(#wrapToggle), select, .aibox button, .thread .del"), function (x) {
+      if (keep.indexOf(x) < 0) x.disabled = true;
+    });
+  }
+
+  /** 投稿してラウンドが確定したページは読み取り専用にする（自分用メモだけ残せる） */
+  function applyFinalized(r) {
+    if (finalizedRound) return;
+    finalizedRound = r;
+    disableFinalizedInputs();
+    postBtn.disabled = true;
+    postBtn.hidden = true;
+    showHeadBar("ラウンド " + r.round + " は投稿して確定しました（" + (EVENT_LABEL[r.event] || r.event || "") +
+      (r.at ? "・" + new Date(r.at).toLocaleString("ja-JP") : "") + "）。このページは読み取り専用です（自分用メモは書けます）。" +
+      "PR が更新されたら、次のラウンドのページを作ります。");
+    headBar.classList.add("done");
+    if (r.url) { var a = el("a", null, "投稿したレビュー"); a.href = r.url; a.target = "_blank"; a.rel = "noopener"; headBar.appendChild(document.createTextNode(" ")); headBar.appendChild(a); }
   }
   function checkHead(fresh) {
     if (rebuilding) return Promise.resolve(false);
@@ -1814,6 +1859,7 @@ footer.end h2{font-size:16px; margin:0 0 6px; color:var(--ink)}
     }).then(function (h) {
       if (!h) return false;
       if (h.rebuild_url) rebuildUrl = h.rebuild_url;
+      if (h.finalized) applyFinalized(h.finalized);
       if (h.built && h.built !== PAGE.head && sessionStorage.getItem("pr-review-reloaded") !== h.built) {
         // サーバはもう作り直したページを配っている。この画面は古いので読み直す（同じ head では 1 回だけ）
         sessionStorage.setItem("pr-review-reloaded", h.built);
@@ -1823,16 +1869,21 @@ footer.end h2{font-size:16px; margin:0 0 6px; color:var(--ink)}
         return true;
       }
       if (!h.changed) return false;
-      var msg = "ページを作った後に PR が更新されました（" + h.built.slice(0, 7) + " → " + h.now.slice(0, 7) + "）。";
       postBtn.disabled = true;
+      if (h.finalized) {
+        // 確定したラウンドのあとに PR が更新された → 次のラウンド（再レビュー）をランチャーに頼む
+        var next = "ラウンド " + h.finalized.round + " の投稿のあと PR が更新されました（" + h.built.slice(0, 7) + " → " + h.now.slice(0, 7) + "）。";
+        if (!h.rebuild_url) { showHeadBar(next + "次のラウンドのページを作ってください。"); return true; }
+        rebuilding = true;
+        showHeadBar(next + "次のラウンド（ラウンド " + (h.finalized.round + 1) + "）のページを頼みます…");
+        goAfterSaves(h.rebuild_url);
+        return true;
+      }
+      var msg = "ページを作った後に PR が更新されました（" + h.built.slice(0, 7) + " → " + h.now.slice(0, 7) + "）。";
       if (!h.rebuild_url) { showHeadBar(msg + "ページを作り直してから投稿してください。"); return true; }
       rebuilding = true;
       showHeadBar(msg + "新しい head に合わせてページを作り直します。決めた採否と書いたコメントは残ります。");
-      (function go() {
-        // 保存待ちの書き込みを送り切ってから移る
-        if (pendingCount() > 0) { setTimeout(go, 1500); return; }
-        location.href = h.rebuild_url;
-      })();
+      goAfterSaves(h.rebuild_url);
       return true;
     }).catch(function () { return false; });
   }
@@ -1977,6 +2028,7 @@ footer.end h2{font-size:16px; margin:0 0 6px; color:var(--ink)}
     return res.json();
   }).then(function (state) {
     restore(state && typeof state === "object" ? state : {});
+    disableFinalizedInputs();                  // /head が先に確定を知らせていたら、restore が描いた欄も止める
     storeEl.textContent = "書いた内容はローカルのレビューサーバに保存され、Claude が読み取ります。";
   }).catch(function () {
     // 保存先が無い状態で書かせると、書いた内容がどこにも残らないまま失われる

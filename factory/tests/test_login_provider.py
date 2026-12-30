@@ -36,6 +36,15 @@ class LoginProviderTest(unittest.TestCase):
             issue.assert_called_once_with(account='E2E-demo',frontend_url='http://localhost:8080',
                                           create_test_account=True,expires_seconds=3600,revoke_previous=True)
 
+    def test_secondary_development_database_uses_the_same_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {'FACTORY_E2E_LOGIN_PROVIDER': 'fictional_test_provider:issue',
+                   'SAMPLE_E2E_CL': 'E2E-demo', 'SAMPLE_E2E_FE_URL': 'http://localhost:8080',
+                   'SAMPLE_E2E_OUT': str(Path(tmp) / 'login.txt')}
+            stdout, issue = self.invoke(env, database='tr_dev_demo')
+            self.assertEqual(stdout, 'ISSUED\n')
+            issue.assert_called_once()
+
     def test_nonlocal_database_is_rejected_before_provider(self):
         with self.assertRaisesRegex(RuntimeError,'restricted'):
             self.invoke({},database='production')

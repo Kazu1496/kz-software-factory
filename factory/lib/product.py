@@ -8,6 +8,7 @@ product.json の項目は products/README.md を参照。
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -81,6 +82,10 @@ class Product:
         self.design_records = data.get("design_records") or []
         # 影響面（plan の「## 影響面」）のどれかに当たる job では、gate がリポの pbt の設定でプロパティベーステストを求める（任意。継承しない）
         self.pbt_surfaces = data.get("pbt_surfaces") or []
+        # plan の「## API 契約」を突き合わせるリポの API の決まり（任意。継承しない。無いパックは照合しない）
+        self.api_contract = data.get("api_contract") or {}
+        if self.api_contract and {k: type(v) for k, v in self.api_contract.items()} != {"source": str, "prefix": str, "verbs": list, "except": list}:
+            raise ValueError("api_contract は source（決まりの場所）・prefix（対象のパス）・verbs（動詞のリスト）・except（照合しない入口のリスト）で書く")
 
     # ---- チケット・ブランチ 00000000-0000-4000-8000-000000000001-------------
     def url_for(self, ticket: str) -> str | None:
@@ -364,6 +369,21 @@ class Product:
     def flag(self, repo: str, key: str) -> bool:
         return bool(self.repos.get(repo, {}).get(key, False))
 
+    def screen_globs(self, repo: str) -> list[str]:
+        """画面の見た目に関わるファイルの glob（repos.<リポ>.screens）。無ければ、fe のリポは全部・ほかは無し。"""
+        spec = self.repos.get(repo, {})
+        return spec.get("screens", ["*"] if self.role(repo) == "fe" else [])
+
+    def screen_files(self, repo: str, files: list[str]) -> list[str]:
+        """files のうち、画面の見た目に関わるもの（テストは除く）。"""
+        tests = self.repos.get(repo, {}).get("test_globs", [])
+        return [f for f in files if any(fnmatch.fnmatch(f, g) for g in self.screen_globs(repo))
+                and not any(fnmatch.fnmatch(f, g) for g in tests)]
+
+    def can_shoot(self, repo: str) -> bool:
+        """env アダプタがこのリポの画面を起動できるか。起動できないリポは repos.<リポ>.env を false にする（撮影は人）。"""
+        return self.adapter("env") is not None and self.repos.get(repo, {}).get("env", True)
+
     def test_db_name(self, ticket: str, suffix: str) -> str:
         prefix = self.data.get("test_db_prefix", "")
         return f"{prefix}{ticket.lower().replace('-', '')}_{suffix.replace('-', '_')}"
@@ -381,6 +401,11 @@ class Product:
     @property
     def login_account(self) -> str:
         return os.environ.get("FACTORY_ACCEPT_LOGIN") or self.data.get("accept", {}).get("login_account", "")
+
+    @property
+    def accept_enabled(self) -> bool:
+        """env アダプタがあっても受け入れテストを流さないパックは accept.enabled を false にする（画面はスクリーンショットにだけ使う）。"""
+        return bool(self.data.get("accept", {}).get("enabled", True))
 
     @property
     def accept_be_base(self) -> str:

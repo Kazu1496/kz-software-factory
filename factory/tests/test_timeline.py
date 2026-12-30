@@ -221,6 +221,22 @@ class CostTest(TimelineCase):
         self.assertEqual([m["tokens"]["output"] for m in msgs], [300])
         self.assertEqual(msgs[0]["agent"], "unknown")
 
+    def test_a_transcript_whose_first_line_is_an_attachment_still_counts(self):
+        """#453: 2 本目以降のサブエージェントは 1 行目が queued_command の attachment で、プロンプトは 2 行目以降。"""
+        d = self.transcripts / "s" / "subagents"
+        d.mkdir(parents=True)
+        msg = lambda mid, at, out: {"type": "assistant", "timestamp": f"2026-11-28T{at}:00.000Z",  # noqa: E731
+                                    "message": {"id": mid, "model": "claude-opus-5-5", "usage": {"output_tokens": out}}}
+        lines = [{"type": "attachment", "attachment": {"type": "queued_command", "prompt": "x"}},
+                 msg("early", "10:09", 50),
+                 {"type": "user", "message": {"content": f"Job: TASK-9001/sample. Job folder: {self.jd}/. Task: api."}},
+                 msg("m1", "10:10", 700)]
+        (d / "a.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+        (d / "a.meta.json").write_text(json.dumps({"agentType": "factory-builder"}))
+        msgs = C.messages(self.jd, PRICES)
+        self.assertEqual([m["tokens"]["output"] for m in msgs], [50, 700])
+        self.assertEqual({(m["agent"], m["task"]) for m in msgs}, {("factory-builder", "api")})
+
     def test_unchanged_transcripts_are_not_read_again(self):
         prompt = f"Job folder: {self.jd}/. Task: api."
         self.transcript("builder", "factory-builder", prompt, [("10:10", 100)])

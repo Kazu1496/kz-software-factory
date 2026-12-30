@@ -34,6 +34,11 @@ factory の job のページ（meta.json の factory_job）は、Comment のと�
 （factory/bin/job take-review が記録を読んで、作り直し（feedback）か OK かを決める）。
 保存と投稿の組み立ては review_store.py にあり、factory のダッシュボードも同じものを使う。
 
+ラウンド: 投稿に成功するとそのページのラウンドを <html>.rounds.json に確定する（review_store.finalize_round）。
+確定したページは GET /head の finalized で知らせ、行コメント・AI の指摘の採否・全体コメントの保存を 409 で断る
+（自分用メモは残せる）。PR が確定したラウンドの head から変わったら、ページは rebuild_url（ランチャー）へ移り、
+次のラウンドを作らせる。
+
 HTML はリクエストごとに読み直すので、再ビルドしてもサーバを再起動する必要はない
 （ブラウザのリロードで反映される）。state は HTML とは別ファイルなので再ビルドで消えない。
 
@@ -130,7 +135,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             built = (self.meta or {}).get("head")
             now = self._head_now()
             self._send_json(200, {"built": built, "now": now, "changed": bool(built and now and built != now),
-                                  "rebuild_url": self.rebuild_url})
+                                  "rebuild_url": self.rebuild_url,
+                                  "finalized": review_store.finalized_round(self.meta, self.html_path)})
             return
         if self.path in ("/", "/index.html"):
             try:
@@ -193,6 +199,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json(e.code, {"error": str(e)})
             return
 
+        if kind != "notes":
+            done = review_store.finalized_round(self.meta, self.html_path)
+            if done:
+                self._send_json(409, {"error": f"ラウンド {done['round']} は投稿して確定しています（このページは読み取り専用です）",
+                                      "finalized": done})
+                return
         try:
             self.state.put(kind, doc_id, value)
         except OSError as e:
